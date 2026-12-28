@@ -71,6 +71,13 @@ func (r *Repository) ProcessSync(ctx context.Context, userID uuid.UUID, req Sync
 	stats.PushedAccepted += acc
 	stats.PushedIgnored += ign
 
+	acc, ign, err = pushDebtProfiles(ctx, tx, userID, serverTime, req.Push.DebtProfiles)
+	if err != nil {
+		return nil, err
+	}
+	stats.PushedAccepted += acc
+	stats.PushedIgnored += ign
+
 	acc, ign, err = pushRecurringTemplates(ctx, tx, userID, serverTime, req.Push.RecurringTemplates)
 	if err != nil {
 		return nil, err
@@ -102,6 +109,9 @@ func (r *Repository) ProcessSync(ctx context.Context, userID uuid.UUID, req Sync
 	if pull.Transactions, err = pullTransactions(ctx, tx, userID, req.LastSyncedAt); err != nil {
 		return nil, err
 	}
+	if pull.DebtProfiles, err = pullDebtProfiles(ctx, tx, userID, req.LastSyncedAt); err != nil {
+		return nil, err
+	}
 	if pull.RecurringTemplates, err = pullRecurringTemplates(ctx, tx, userID, req.LastSyncedAt); err != nil {
 		return nil, err
 	}
@@ -114,6 +124,7 @@ func (r *Repository) ProcessSync(ctx context.Context, userID uuid.UUID, req Sync
 		len(pull.Categories) +
 		len(pull.AnnualPlans) +
 		len(pull.Transactions) +
+		len(pull.DebtProfiles) +
 		len(pull.RecurringTemplates) +
 		len(pull.ReconciliationCheckpoints)
 
@@ -268,12 +279,14 @@ func pushTransactions(ctx context.Context, tx pgx.Tx, userID uuid.UUID, serverTi
 				id, user_id, type, account_id, to_account_id, category_id,
 				amount, to_amount, frozen_exchange_rate, implicit_rate,
 				transaction_date, note, recurring_template_id,
+				debt_profile_id, debt_payment_group_id, debt_component,
 				created_at, updated_at, deleted_at, server_updated_at
 			) VALUES (
 				$1, $2, $3, $4, $5, $6,
 				$7::numeric(24,8), $8::numeric(24,8), $9::numeric(24,8), $10::numeric(24,8),
 				$11, $12, $13,
-				$14, $15, $16, $17
+				$14, $15, $16,
+				$17, $18, $19, $20
 			)
 			ON CONFLICT (id) DO UPDATE SET
 				type = EXCLUDED.type,
@@ -287,6 +300,9 @@ func pushTransactions(ctx context.Context, tx pgx.Tx, userID uuid.UUID, serverTi
 				transaction_date = EXCLUDED.transaction_date,
 				note = EXCLUDED.note,
 				recurring_template_id = EXCLUDED.recurring_template_id,
+				debt_profile_id = EXCLUDED.debt_profile_id,
+				debt_payment_group_id = EXCLUDED.debt_payment_group_id,
+				debt_component = EXCLUDED.debt_component,
 				updated_at = EXCLUDED.updated_at,
 				deleted_at = EXCLUDED.deleted_at,
 				server_updated_at = EXCLUDED.server_updated_at
@@ -295,9 +311,76 @@ func pushTransactions(ctx context.Context, tx pgx.Tx, userID uuid.UUID, serverTi
 		`, it.ID, userID, it.Type, it.AccountID, it.ToAccountID, it.CategoryID,
 			defaultNumeric(it.Amount, "0"), it.ToAmount, defaultNumeric(it.FrozenExchangeRate, "1"), it.ImplicitRate,
 			defaultTime(it.TransactionDate, serverTime), it.Note, it.RecurringTemplateID,
+			it.DebtProfileID, it.DebtPaymentGroupID, it.DebtComponent,
 			defaultTime(it.CreatedAt, serverTime), defaultTime(it.UpdatedAt, serverTime), it.DeletedAt, serverTime)
 		if err != nil {
 			return 0, 0, fmt.Errorf("upsert transaction %s: %w", it.ID, err)
+		}
+		if tag.RowsAffected() > 0 {
+			accepted++
+		} else {
+			ignored++
+		}
+	}
+	return accepted, ignored, nil
+}
+
+func pushDebtProfiles(ctx context.Context, tx pgx.Tx, userID uuid.UUID, serverTime time.Time, items []DebtProfile) (int, int, error) {
+	accepted, ignored := 0, 0
+	for _, it := range items {
+		tag, err := tx.Exec(ctx, `
+			INSERT INTO debt_profiles (
+				id, user_id, account_id, name, status,
+				principal_amount, annual_interest_rate, term_months, schedule_type,
+				insurance_mode, insurance_value, prepayment_mode,
+				disbursement_date, first_payment_date, disbursement_account_id,
+				principal_category_id, interest_category_id, insurance_category_id,
+				link_goal_on_payment, auto_sync_plan, settled_at, note,
+				created_at, updated_at, deleted_at, server_updated_at
+			) VALUES (
+				$1, $2, $3, $4, $5,
+				$6::numeric(24,8), $7::numeric(12,6), $8, $9,
+				$10, $11::numeric(24,8), $12,
+				$13, $14, $15,
+				$16, $17, $18,
+				$19, $20, $21, $22,
+				$23, $24, $25, $26
+			)
+			ON CONFLICT (id) DO UPDATE SET
+				account_id = EXCLUDED.account_id,
+				name = EXCLUDED.name,
+				status = EXCLUDED.status,
+				principal_amount = EXCLUDED.principal_amount,
+				annual_interest_rate = EXCLUDED.annual_interest_rate,
+				term_months = EXCLUDED.term_months,
+				schedule_type = EXCLUDED.schedule_type,
+				insurance_mode = EXCLUDED.insurance_mode,
+				insurance_value = EXCLUDED.insurance_value,
+				prepayment_mode = EXCLUDED.prepayment_mode,
+				disbursement_date = EXCLUDED.disbursement_date,
+				first_payment_date = EXCLUDED.first_payment_date,
+				disbursement_account_id = EXCLUDED.disbursement_account_id,
+				principal_category_id = EXCLUDED.principal_category_id,
+				interest_category_id = EXCLUDED.interest_category_id,
+				insurance_category_id = EXCLUDED.insurance_category_id,
+				link_goal_on_payment = EXCLUDED.link_goal_on_payment,
+				auto_sync_plan = EXCLUDED.auto_sync_plan,
+				settled_at = EXCLUDED.settled_at,
+				note = EXCLUDED.note,
+				updated_at = EXCLUDED.updated_at,
+				deleted_at = EXCLUDED.deleted_at,
+				server_updated_at = EXCLUDED.server_updated_at
+			WHERE debt_profiles.user_id = EXCLUDED.user_id
+			  AND EXCLUDED.updated_at >= debt_profiles.updated_at
+		`, it.ID, userID, it.AccountID, it.Name, it.Status,
+			defaultNumeric(it.PrincipalAmount, "0"), defaultNumeric(it.AnnualInterestRate, "0"), it.TermMonths, it.ScheduleType,
+			defaultNumeric(it.InsuranceMode, "none"), defaultNumeric(it.InsuranceValue, "0"), defaultNumeric(it.PrepaymentMode, "reduce_installment"),
+			defaultTime(it.DisbursementDate, serverTime), defaultTime(it.FirstPaymentDate, serverTime), it.DisbursementAccountID,
+			it.PrincipalCategoryID, it.InterestCategoryID, it.InsuranceCategoryID,
+			it.LinkGoalOnPayment, it.AutoSyncPlan, it.SettledAt, it.Note,
+			defaultTime(it.CreatedAt, serverTime), defaultTime(it.UpdatedAt, serverTime), it.DeletedAt, serverTime)
+		if err != nil {
+			return 0, 0, fmt.Errorf("upsert debt_profile %s: %w", it.ID, err)
 		}
 		if tag.RowsAffected() > 0 {
 			accepted++
@@ -484,6 +567,7 @@ func pullTransactions(ctx context.Context, tx pgx.Tx, userID uuid.UUID, since *t
 		SELECT id, user_id, type, account_id, to_account_id, category_id,
 		       amount::text, to_amount::text, frozen_exchange_rate::text, implicit_rate::text,
 		       transaction_date, note, recurring_template_id,
+		       debt_profile_id, debt_payment_group_id, debt_component,
 		       created_at, updated_at, deleted_at, server_updated_at
 		FROM transactions`, userID, since)
 	if err != nil {
@@ -497,8 +581,43 @@ func pullTransactions(ctx context.Context, tx pgx.Tx, userID uuid.UUID, since *t
 		if err := rows.Scan(&it.ID, &it.UserID, &it.Type, &it.AccountID, &it.ToAccountID, &it.CategoryID,
 			&it.Amount, &it.ToAmount, &it.FrozenExchangeRate, &it.ImplicitRate,
 			&it.TransactionDate, &it.Note, &it.RecurringTemplateID,
+			&it.DebtProfileID, &it.DebtPaymentGroupID, &it.DebtComponent,
 			&it.CreatedAt, &it.UpdatedAt, &it.DeletedAt, &it.ServerUpdatedAt); err != nil {
 			return nil, fmt.Errorf("scan transaction: %w", err)
+		}
+		out = append(out, it)
+	}
+	return out, rows.Err()
+}
+
+func pullDebtProfiles(ctx context.Context, tx pgx.Tx, userID uuid.UUID, since *time.Time) ([]DebtProfile, error) {
+	rows, err := querySince(ctx, tx, `
+		SELECT id, user_id, account_id, name, status,
+		       principal_amount::text, annual_interest_rate::text, term_months, schedule_type,
+		       insurance_mode, insurance_value::text, prepayment_mode,
+		       disbursement_date, first_payment_date, disbursement_account_id,
+		       principal_category_id, interest_category_id, insurance_category_id,
+		       link_goal_on_payment, auto_sync_plan, settled_at, note,
+		       created_at, updated_at, deleted_at, server_updated_at
+		FROM debt_profiles`, userID, since)
+	if err != nil {
+		return nil, fmt.Errorf("pull debt_profiles: %w", err)
+	}
+	defer rows.Close()
+
+	out := []DebtProfile{}
+	for rows.Next() {
+		var it DebtProfile
+		if err := rows.Scan(
+			&it.ID, &it.UserID, &it.AccountID, &it.Name, &it.Status,
+			&it.PrincipalAmount, &it.AnnualInterestRate, &it.TermMonths, &it.ScheduleType,
+			&it.InsuranceMode, &it.InsuranceValue, &it.PrepaymentMode,
+			&it.DisbursementDate, &it.FirstPaymentDate, &it.DisbursementAccountID,
+			&it.PrincipalCategoryID, &it.InterestCategoryID, &it.InsuranceCategoryID,
+			&it.LinkGoalOnPayment, &it.AutoSyncPlan, &it.SettledAt, &it.Note,
+			&it.CreatedAt, &it.UpdatedAt, &it.DeletedAt, &it.ServerUpdatedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scan debt_profile: %w", err)
 		}
 		out = append(out, it)
 	}

@@ -24,23 +24,25 @@ type SyncStats struct {
 }
 
 type SyncPayload struct {
-	Accounts                 []Account                 `json:"accounts"`
-	ExchangeRates            []ExchangeRate            `json:"exchange_rates"`
-	Categories               []Category                `json:"categories"`
-	AnnualPlans              []AnnualPlan              `json:"annual_plans"`
-	Transactions             []Transaction             `json:"transactions"`
-	RecurringTemplates       []RecurringTemplate       `json:"recurring_templates"`
+	Accounts                  []Account                  `json:"accounts"`
+	ExchangeRates             []ExchangeRate             `json:"exchange_rates"`
+	Categories                []Category                 `json:"categories"`
+	AnnualPlans               []AnnualPlan               `json:"annual_plans"`
+	Transactions              []Transaction              `json:"transactions"`
+	DebtProfiles              []DebtProfile              `json:"debt_profiles"`
+	RecurringTemplates        []RecurringTemplate        `json:"recurring_templates"`
 	ReconciliationCheckpoints []ReconciliationCheckpoint `json:"reconciliation_checkpoints"`
 }
 
 func newEmptyPayload() SyncPayload {
 	return SyncPayload{
-		Accounts:                 []Account{},
-		ExchangeRates:            []ExchangeRate{},
-		Categories:               []Category{},
-		AnnualPlans:              []AnnualPlan{},
-		Transactions:             []Transaction{},
-		RecurringTemplates:       []RecurringTemplate{},
+		Accounts:                  []Account{},
+		ExchangeRates:             []ExchangeRate{},
+		Categories:                []Category{},
+		AnnualPlans:               []AnnualPlan{},
+		Transactions:              []Transaction{},
+		DebtProfiles:              []DebtProfile{},
+		RecurringTemplates:        []RecurringTemplate{},
 		ReconciliationCheckpoints: []ReconciliationCheckpoint{},
 	}
 }
@@ -115,10 +117,42 @@ type Transaction struct {
 	TransactionDate     time.Time  `json:"transaction_date"`
 	Note                string     `json:"note"`
 	RecurringTemplateID *uuid.UUID `json:"recurring_template_id"`
+	DebtProfileID       *uuid.UUID `json:"debt_profile_id"`
+	DebtPaymentGroupID  *uuid.UUID `json:"debt_payment_group_id"`
+	DebtComponent       *string    `json:"debt_component"`
 	CreatedAt           time.Time  `json:"created_at"`
 	UpdatedAt           time.Time  `json:"updated_at"`
 	DeletedAt           *time.Time `json:"deleted_at"`
 	ServerUpdatedAt     time.Time  `json:"server_updated_at"`
+}
+
+type DebtProfile struct {
+	ID                    uuid.UUID  `json:"id"`
+	UserID                uuid.UUID  `json:"user_id"`
+	AccountID             uuid.UUID  `json:"account_id"`
+	Name                  string     `json:"name"`
+	Status                string     `json:"status"`
+	PrincipalAmount       string     `json:"principal_amount"`
+	AnnualInterestRate    string     `json:"annual_interest_rate"`
+	TermMonths            int16      `json:"term_months"`
+	ScheduleType          string     `json:"schedule_type"`
+	InsuranceMode         string     `json:"insurance_mode"`
+	InsuranceValue        string     `json:"insurance_value"`
+	PrepaymentMode        string     `json:"prepayment_mode"`
+	DisbursementDate      time.Time  `json:"disbursement_date"`
+	FirstPaymentDate      time.Time  `json:"first_payment_date"`
+	DisbursementAccountID *uuid.UUID `json:"disbursement_account_id"`
+	PrincipalCategoryID   uuid.UUID  `json:"principal_category_id"`
+	InterestCategoryID    *uuid.UUID `json:"interest_category_id"`
+	InsuranceCategoryID   *uuid.UUID `json:"insurance_category_id"`
+	LinkGoalOnPayment     bool       `json:"link_goal_on_payment"`
+	AutoSyncPlan          bool       `json:"auto_sync_plan"`
+	SettledAt             *time.Time `json:"settled_at"`
+	Note                  string     `json:"note"`
+	CreatedAt             time.Time  `json:"created_at"`
+	UpdatedAt             time.Time  `json:"updated_at"`
+	DeletedAt             *time.Time `json:"deleted_at"`
+	ServerUpdatedAt       time.Time  `json:"server_updated_at"`
 }
 
 type RecurringTemplate struct {
