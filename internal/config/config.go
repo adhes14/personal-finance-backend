@@ -38,7 +38,7 @@ func Load() Config {
 		slog.Warn("JWT_SECRET is not set; using insecure development fallback")
 	}
 
-	accessTTLMinutes := getEnvInt("ACCESS_TOKEN_TTL_MINUTES", 15)
+	accessTTLMinutes := getEnvInt("ACCESS_TOKEN_TTL_MINUTES", 2880)
 	refreshTTLDays := getEnvInt("REFRESH_TOKEN_TTL_DAYS", 30)
 	resetTTLMinutes := getEnvInt("PASSWORD_RESET_TTL_MINUTES", 15)
 
