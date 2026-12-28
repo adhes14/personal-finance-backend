@@ -437,3 +437,118 @@ func TestSyncLWWSoftDeleteAndUserIsolation(t *testing.T) {
 		t.Fatalf("expected soft delete to propagate, got %+v", respDelete)
 	}
 }
+
+func TestRegisterSeedsDefaultCategoriesAndUpdateBaseCurrency(t *testing.T) {
+	env := setupTestEnv(t)
+	defer env.cleanup()
+
+	rr := doJSONRequest(t, env.handler, http.MethodPost, "/api/v1/auth/register", map[string]string{
+		"email":         "seeduser@example.com",
+		"password":      "SeedPass123!",
+		"base_currency": "USD",
+	}, "", nil)
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("register failed: %d %s", rr.Code, rr.Body.String())
+	}
+
+	var regResp struct {
+		AccessToken string    `json:"access_token"`
+		User        auth.User `json:"user"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &regResp); err != nil {
+		t.Fatalf("unmarshal register response: %v", err)
+	}
+
+	// Register a second user to verify isolation of seeded categories.
+	rr2 := doJSONRequest(t, env.handler, http.MethodPost, "/api/v1/auth/register", map[string]string{
+		"email":    "other@example.com",
+		"password": "OtherPass123!",
+	}, "", nil)
+	if rr2.Code != http.StatusCreated {
+		t.Fatalf("register second user failed: %d %s", rr2.Code, rr2.Body.String())
+	}
+
+	// Initial sync pulls seeded categories for the first user only.
+	rr = doJSONRequest(t, env.handler, http.MethodPost, "/api/v1/sync", syncengine.SyncRequest{}, regResp.AccessToken, nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("initial sync failed: %d %s", rr.Code, rr.Body.String())
+	}
+
+	var syncResp syncengine.SyncResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &syncResp); err != nil {
+		t.Fatalf("unmarshal sync response: %v", err)
+	}
+
+	if len(syncResp.Pull.Categories) == 0 {
+		t.Fatal("expected default starter categories to be seeded on register")
+	}
+
+	typesSeen := map[string]bool{}
+	parentIDs := map[uuid.UUID]bool{}
+	subCount := 0
+	for _, cat := range syncResp.Pull.Categories {
+		if cat.UserID != regResp.User.ID {
+			t.Fatalf("category %s leaked across users: got %s want %s", cat.ID, cat.UserID, regResp.User.ID)
+		}
+		typesSeen[cat.Type] = true
+		if cat.ParentID == nil {
+			parentIDs[cat.ID] = true
+		} else {
+			subCount++
+		}
+	}
+
+	for _, typ := range []string{"income", "expense", "savings", "investment", "debt"} {
+		if !typesSeen[typ] {
+			t.Fatalf("expected seeded category type %q", typ)
+		}
+	}
+	if subCount == 0 {
+		t.Fatal("expected seeded subcategories with parent_id")
+	}
+	for _, cat := range syncResp.Pull.Categories {
+		if cat.ParentID != nil && !parentIDs[*cat.ParentID] {
+			t.Fatalf("subcategory %q references missing or non-root parent %s", cat.Name, *cat.ParentID)
+		}
+	}
+
+	// PATCH /api/v1/auth/me updates base_currency
+	rr = doJSONRequest(t, env.handler, http.MethodPatch, "/api/v1/auth/me", map[string]string{
+		"base_currency": "bob",
+	}, regResp.AccessToken, nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("PATCH /me failed: %d %s", rr.Code, rr.Body.String())
+	}
+	var patchResp struct {
+		User auth.User `json:"user"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &patchResp); err != nil {
+		t.Fatalf("unmarshal PATCH /me response: %v", err)
+	}
+	if patchResp.User.BaseCurrency != "BOB" {
+		t.Fatalf("expected normalized BOB base_currency, got %q", patchResp.User.BaseCurrency)
+	}
+
+	// GET /api/v1/auth/me reflects updated base_currency
+	rr = doJSONRequest(t, env.handler, http.MethodGet, "/api/v1/auth/me", nil, regResp.AccessToken, nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("GET /me failed: %d %s", rr.Code, rr.Body.String())
+	}
+	var meResp struct {
+		User auth.User `json:"user"`
+	}
+	_ = json.Unmarshal(rr.Body.Bytes(), &meResp)
+	if meResp.User.BaseCurrency != "BOB" {
+		t.Fatalf("expected GET /me base_currency BOB, got %q", meResp.User.BaseCurrency)
+	}
+
+	// Invalid values rejected with 400
+	for _, bad := range []string{"", "INVALID_CURRENCY_TOO_LONG", "U"} {
+		rr = doJSONRequest(t, env.handler, http.MethodPatch, "/api/v1/auth/me", map[string]string{
+			"base_currency": bad,
+		}, regResp.AccessToken, nil)
+		if rr.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for base_currency %q, got %d: %s", bad, rr.Code, rr.Body.String())
+		}
+	}
+}
