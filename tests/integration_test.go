@@ -789,3 +789,180 @@ func TestSyncPhase3PlanningTransactionsAndRecurring(t *testing.T) {
 		t.Fatalf("expected soft-deleted annual plan in delta pull, got %+v", delResp.Pull.AnnualPlans)
 	}
 }
+
+func TestPhase4ReconciliationSync(t *testing.T) {
+	env := setupTestEnv(t)
+	defer env.cleanup()
+
+	rr := doJSONRequest(t, env.handler, http.MethodPost, "/api/v1/auth/register", map[string]string{
+		"email":         "phase4@example.com",
+		"password":      "StrongPass123!",
+		"base_currency": "BOB",
+	}, "", nil)
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("register failed: %d %s", rr.Code, rr.Body.String())
+	}
+	var regResp struct {
+		AccessToken string    `json:"access_token"`
+		User        auth.User `json:"user"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &regResp); err != nil {
+		t.Fatalf("unmarshal register response: %v", err)
+	}
+
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	bankAccID := uuid.New()
+	invAccID := uuid.New()
+	adjTxID := uuid.New()
+	valTxID := uuid.New()
+	cpExactID := uuid.New()
+	cpAdjID := uuid.New()
+	cpValID := uuid.New()
+
+	pushReq := syncengine.SyncRequest{
+		Push: syncengine.SyncPayload{
+			Transactions: []syncengine.Transaction{
+				{
+					ID:                 adjTxID,
+					UserID:             regResp.User.ID,
+					Type:               "adjustment",
+					AccountID:          bankAccID,
+					Amount:             "-54.50000000",
+					FrozenExchangeRate: "1.00000000",
+					TransactionDate:    now,
+					Note:               "Bank fee adjustment",
+					CreatedAt:          now,
+					UpdatedAt:          now,
+				},
+				{
+					ID:                 valTxID,
+					UserID:             regResp.User.ID,
+					Type:               "valuation",
+					AccountID:          invAccID,
+					Amount:             "0.00250000",
+					FrozenExchangeRate: "660000.00000000",
+					TransactionDate:    now,
+					Note:               "Portfolio valuation gain",
+					CreatedAt:          now,
+					UpdatedAt:          now,
+				},
+			},
+			ReconciliationCheckpoints: []syncengine.ReconciliationCheckpoint{
+				{
+					ID:            cpExactID,
+					UserID:        regResp.User.ID,
+					AccountID:     bankAccID,
+					ReconciledAt:  now,
+					SystemBalance: "1000.00000000",
+					ActualBalance: "1000.00000000",
+					Difference:    "0.00000000",
+					Note:          "Exact match",
+					CreatedAt:     now,
+					UpdatedAt:     now,
+				},
+				{
+					ID:                      cpAdjID,
+					UserID:                  regResp.User.ID,
+					AccountID:               bankAccID,
+					ReconciledAt:            now,
+					SystemBalance:           "1000.00000000",
+					ActualBalance:           "945.50000000",
+					Difference:              "-54.50000000",
+					AdjustmentTransactionID: &adjTxID,
+					Note:                    "Bank fee",
+					CreatedAt:               now,
+					UpdatedAt:               now,
+				},
+				{
+					ID:                      cpValID,
+					UserID:                  regResp.User.ID,
+					AccountID:               invAccID,
+					ReconciledAt:            now,
+					SystemBalance:           "0.10000000",
+					ActualBalance:           "0.10250000",
+					Difference:              "0.00250000",
+					AdjustmentTransactionID: &valTxID,
+					Note:                    "BTC mark-to-market",
+					CreatedAt:               now,
+					UpdatedAt:               now,
+				},
+			},
+		},
+	}
+
+	rr = doJSONRequest(t, env.handler, http.MethodPost, "/api/v1/sync", pushReq, regResp.AccessToken, nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("phase 4 push sync failed: %d %s", rr.Code, rr.Body.String())
+	}
+	var syncResp syncengine.SyncResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &syncResp); err != nil {
+		t.Fatalf("unmarshal sync response: %v", err)
+	}
+	if syncResp.Stats.PushedAccepted != 5 {
+		t.Fatalf("expected 5 accepted pushes, got %d", syncResp.Stats.PushedAccepted)
+	}
+	if len(syncResp.Pull.Transactions) != 2 {
+		t.Fatalf("expected 2 adjustment/valuation transactions, got %d", len(syncResp.Pull.Transactions))
+	}
+	if len(syncResp.Pull.ReconciliationCheckpoints) != 3 {
+		t.Fatalf("expected 3 reconciliation checkpoints, got %d", len(syncResp.Pull.ReconciliationCheckpoints))
+	}
+
+	var foundAdj, foundVal bool
+	for _, tx := range syncResp.Pull.Transactions {
+		if tx.ID == adjTxID && tx.Type == "adjustment" && tx.Amount == "-54.50000000" {
+			foundAdj = true
+		}
+		if tx.ID == valTxID && tx.Type == "valuation" && tx.Amount == "0.00250000" {
+			foundVal = true
+		}
+	}
+	if !foundAdj || !foundVal {
+		t.Fatalf("missing expected adjustment/valuation transactions in pull: %+v", syncResp.Pull.Transactions)
+	}
+
+	var foundLinkedCP bool
+	for _, cp := range syncResp.Pull.ReconciliationCheckpoints {
+		if cp.ID == cpAdjID && cp.AdjustmentTransactionID != nil && *cp.AdjustmentTransactionID == adjTxID {
+			foundLinkedCP = true
+		}
+	}
+	if !foundLinkedCP {
+		t.Fatal("expected checkpoint linked to adjustment transaction ID")
+	}
+
+	// Verify LWW soft-delete on reconciliation checkpoint
+	deletedAt := now.Add(5 * time.Second)
+	delReq := syncengine.SyncRequest{
+		LastSyncedAt: &syncResp.ServerTime,
+		Push: syncengine.SyncPayload{
+			ReconciliationCheckpoints: []syncengine.ReconciliationCheckpoint{
+				{
+					ID:            cpExactID,
+					UserID:        regResp.User.ID,
+					AccountID:     bankAccID,
+					ReconciledAt:  now,
+					SystemBalance: "1000.00000000",
+					ActualBalance: "1000.00000000",
+					Difference:    "0.00000000",
+					Note:          "Exact match",
+					CreatedAt:     now,
+					UpdatedAt:     deletedAt,
+					DeletedAt:     &deletedAt,
+				},
+			},
+		},
+	}
+	rr = doJSONRequest(t, env.handler, http.MethodPost, "/api/v1/sync", delReq, regResp.AccessToken, nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("phase 4 soft-delete sync failed: %d %s", rr.Code, rr.Body.String())
+	}
+	var delResp syncengine.SyncResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &delResp); err != nil {
+		t.Fatalf("unmarshal delete sync response: %v", err)
+	}
+	if len(delResp.Pull.ReconciliationCheckpoints) != 1 || delResp.Pull.ReconciliationCheckpoints[0].DeletedAt == nil {
+		t.Fatalf("expected soft-deleted checkpoint in delta pull, got %+v", delResp.Pull.ReconciliationCheckpoints)
+	}
+}
+
