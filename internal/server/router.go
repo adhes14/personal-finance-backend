@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"time"
 
@@ -13,6 +12,7 @@ import (
 
 	"github.com/adhes14/personal-finance-backend/internal/auth"
 	"github.com/adhes14/personal-finance-backend/internal/config"
+	"github.com/adhes14/personal-finance-backend/internal/httpx"
 	syncengine "github.com/adhes14/personal-finance-backend/internal/sync"
 )
 
@@ -22,8 +22,8 @@ func NewRouter(cfg config.Config, pool *pgxpool.Pool, authHandler *auth.Handler,
 
 	r.Use(middleware.RequestID)
 	r.Use(middleware.RealIP)
-	r.Use(middleware.Logger)
-	r.Use(middleware.Recoverer)
+	r.Use(httpx.RequestLogger)
+	r.Use(httpx.Recoverer)
 	r.Use(middleware.Timeout(30 * time.Second))
 
 	r.Use(cors.Handler(cors.Options{
@@ -39,14 +39,11 @@ func NewRouter(cfg config.Config, pool *pgxpool.Pool, authHandler *auth.Handler,
 		ctx, cancel := context.WithTimeout(req.Context(), 2*time.Second)
 		defer cancel()
 
-		w.Header().Set("Content-Type", "application/json")
 		if err := pool.Ping(ctx); err != nil {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			_ = json.NewEncoder(w).Encode(map[string]string{"status": "error", "database": "unreachable"})
+			httpx.WriteError(w, req, http.StatusServiceUnavailable, "database unreachable", err)
 			return
 		}
-		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
+		httpx.WriteJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
 
 	r.Route("/api/v1", func(r chi.Router) {

@@ -2,10 +2,11 @@ package syncengine
 
 import (
 	"encoding/json"
-	"log/slog"
+	"errors"
 	"net/http"
 
 	"github.com/adhes14/personal-finance-backend/internal/auth"
+	"github.com/adhes14/personal-finance-backend/internal/httpx"
 )
 
 const maxSyncBodyBytes = 5 << 20 // 5 MB
@@ -21,29 +22,22 @@ func NewHandler(repo *Repository) *Handler {
 func (h *Handler) Sync(w http.ResponseWriter, r *http.Request) {
 	userID, ok := auth.UserIDFromContext(r.Context())
 	if !ok {
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		httpx.WriteError(w, r, http.StatusUnauthorized, "unauthorized", errors.New("missing authenticated user_id in context"))
 		return
 	}
 
 	var req SyncRequest
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxSyncBodyBytes))
 	if err := dec.Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid sync payload"})
+		httpx.WriteError(w, r, http.StatusBadRequest, "invalid sync payload", err)
 		return
 	}
 
 	resp, err := h.repo.ProcessSync(r.Context(), userID, req)
 	if err != nil {
-		slog.Error("sync failed", "user_id", userID, "error", err)
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "synchronization failed"})
+		httpx.WriteError(w, r, http.StatusInternalServerError, "synchronization failed", err)
 		return
 	}
 
-	writeJSON(w, http.StatusOK, resp)
-}
-
-func writeJSON(w http.ResponseWriter, status int, payload any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(payload)
+	httpx.WriteJSON(w, http.StatusOK, resp)
 }

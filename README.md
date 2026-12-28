@@ -3,7 +3,7 @@
 Ultra-low-RAM Go (Chi) + PostgreSQL backend implementing **Phase 1** of the Personal Finance Management System:
 
 - Email/Password authentication with **Argon2id** hashing (low-memory OWASP profile).
-- Short-lived **JWT Access Tokens** + rotating **HttpOnly Refresh Tokens** with reuse detection.
+- Short-lived **JWT Access Tokens** (default 2 days / 2880 min) + rotating **HttpOnly Refresh Tokens** (with JSON body fallback for cross-origin browsers) and reuse detection.
 - Single-use **Password Reset** flow (`ConsoleMailer` by default, optional SMTP).
 - Strict per-user data isolation.
 - Batch delta synchronization endpoint (`POST /api/v1/sync`) using record-level **Last-Write-Wins (LWW)** and server-assigned `server_updated_at` cursors to prevent clock-skew bugs.
@@ -29,13 +29,14 @@ Ultra-low-RAM Go (Chi) + PostgreSQL backend implementing **Phase 1** of the Pers
 | Method | Path | Auth | Description |
 | :--- | :--- | :--- | :--- |
 | `GET` | `/health` | No | Service & PostgreSQL healthcheck |
-| `POST` | `/api/v1/auth/register` | No | Register user, issue Access JWT + Refresh cookie |
-| `POST` | `/api/v1/auth/login` | No | Authenticate user, issue Access JWT + Refresh cookie |
-| `POST` | `/api/v1/auth/refresh` | Cookie | Rotate Refresh Token & issue new Access JWT |
-| `POST` | `/api/v1/auth/logout` | Cookie | Revoke Refresh Token & clear cookie |
+| `POST` | `/api/v1/auth/register` | No | Register user, issue Access JWT + Refresh token (cookie + body) |
+| `POST` | `/api/v1/auth/login` | No | Authenticate user, issue Access JWT + Refresh token (cookie + body) |
+| `POST` | `/api/v1/auth/refresh` | Cookie / Body | Rotate Refresh Token & issue new Access JWT |
+| `POST` | `/api/v1/auth/logout` | Cookie / Body | Revoke Refresh Token & clear cookie |
 | `POST` | `/api/v1/auth/password-reset/request` | No | Request single-use reset token (15 min) |
 | `POST` | `/api/v1/auth/password-reset/confirm` | No | Reset password & revoke active sessions |
 | `GET` | `/api/v1/auth/me` | Bearer | Get authenticated user profile |
+| `PATCH` | `/api/v1/auth/me` | Bearer | Update authenticated user base currency |
 | `POST` | `/api/v1/sync` | Bearer | Batch delta `push` (LWW) + `pull` since `last_synced_at` |
 
 ## Deploying on Railway

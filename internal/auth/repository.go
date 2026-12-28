@@ -165,7 +165,7 @@ func (r *Repository) RotateRefreshToken(ctx context.Context, oldRawToken, newRaw
 	`, hashToken(oldRawToken)).Scan(&rt.ID, &rt.UserID, &rt.TokenHash, &rt.ExpiresAt, &rt.RevokedAt, &rt.CreatedAt)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, ErrInvalidRefreshToken
+			return nil, fmt.Errorf("refresh token hash not found: %w", ErrInvalidRefreshToken)
 		}
 		return nil, fmt.Errorf("query refresh token: %w", err)
 	}
@@ -182,11 +182,11 @@ func (r *Repository) RotateRefreshToken(ctx context.Context, oldRawToken, newRaw
 		if err := tx.Commit(ctx); err != nil {
 			return nil, fmt.Errorf("commit reuse revocation: %w", err)
 		}
-		return nil, ErrTokenReused
+		return nil, fmt.Errorf("token_id=%s user_id=%s revoked_at=%s: %w", rt.ID, rt.UserID, rt.RevokedAt.UTC().Format(time.RFC3339), ErrTokenReused)
 	}
 
 	if time.Now().UTC().After(rt.ExpiresAt) {
-		return nil, ErrInvalidRefreshToken
+		return nil, fmt.Errorf("token_id=%s expired_at=%s: %w", rt.ID, rt.ExpiresAt.UTC().Format(time.RFC3339), ErrInvalidRefreshToken)
 	}
 
 	if _, err := tx.Exec(ctx, `UPDATE refresh_tokens SET revoked_at = NOW() WHERE id = $1`, rt.ID); err != nil {

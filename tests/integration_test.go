@@ -163,13 +163,14 @@ func TestAuthLifecycleAndPasswordReset(t *testing.T) {
 		t.Fatalf("register failed: %d %s", rr.Code, rr.Body.String())
 	}
 	var regResp struct {
-		AccessToken string    `json:"access_token"`
-		User        auth.User `json:"user"`
+		AccessToken  string    `json:"access_token"`
+		RefreshToken string    `json:"refresh_token"`
+		User         auth.User `json:"user"`
 	}
 	if err := json.Unmarshal(rr.Body.Bytes(), &regResp); err != nil {
 		t.Fatalf("unmarshal register response: %v", err)
 	}
-	if regResp.AccessToken == "" || regResp.User.BaseCurrency != "BOB" {
+	if regResp.AccessToken == "" || regResp.RefreshToken == "" || regResp.User.BaseCurrency != "BOB" {
 		t.Fatalf("unexpected register response: %+v", regResp)
 	}
 	refreshCookie1 := findRefreshCookie(rr)
@@ -183,14 +184,46 @@ func TestAuthLifecycleAndPasswordReset(t *testing.T) {
 		t.Fatalf("/me failed: %d %s", rr.Code, rr.Body.String())
 	}
 
-	// Refresh rotation
+	// Refresh rotation via cookie
 	rr = doJSONRequest(t, env.handler, http.MethodPost, "/api/v1/auth/refresh", nil, "", []*http.Cookie{refreshCookie1})
 	if rr.Code != http.StatusOK {
 		t.Fatalf("refresh failed: %d %s", rr.Code, rr.Body.String())
 	}
+	var refreshResp1 struct {
+		AccessToken  string `json:"access_token"`
+		RefreshToken string `json:"refresh_token"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &refreshResp1); err != nil {
+		t.Fatalf("unmarshal refresh response: %v", err)
+	}
+	if refreshResp1.RefreshToken == "" || refreshResp1.RefreshToken == regResp.RefreshToken {
+		t.Fatal("expected rotated refresh_token in body")
+	}
 	refreshCookie2 := findRefreshCookie(rr)
 	if refreshCookie2 == nil || refreshCookie2.Value == refreshCookie1.Value {
 		t.Fatal("expected rotated refresh cookie")
+	}
+
+	// Refresh rotation via JSON body fallback (no cookie)
+	rr = doJSONRequest(t, env.handler, http.MethodPost, "/api/v1/auth/refresh", map[string]string{
+		"refresh_token": refreshResp1.RefreshToken,
+	}, "", nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("body refresh failed: %d %s", rr.Code, rr.Body.String())
+	}
+	var refreshResp2 struct {
+		AccessToken  string `json:"access_token"`
+		RefreshToken string `json:"refresh_token"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &refreshResp2); err != nil {
+		t.Fatalf("unmarshal body refresh response: %v", err)
+	}
+	if refreshResp2.RefreshToken == "" || refreshResp2.RefreshToken == refreshResp1.RefreshToken {
+		t.Fatal("expected rotated refresh_token in body fallback response")
+	}
+	refreshCookie2 = findRefreshCookie(rr)
+	if refreshCookie2 == nil || refreshCookie2.Value == "" {
+		t.Fatal("expected refreshed cookie on body fallback")
 	}
 
 	// Reuse of revoked refresh token must fail and revoke active sessions
@@ -272,6 +305,33 @@ func TestAuthLifecycleAndPasswordReset(t *testing.T) {
 	rr = doJSONRequest(t, env.handler, http.MethodPost, "/api/v1/auth/refresh", nil, "", []*http.Cookie{logoutCookie})
 	if rr.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401 after logout, got %d", rr.Code)
+	}
+
+	// Logout via JSON body fallback
+	rr = doJSONRequest(t, env.handler, http.MethodPost, "/api/v1/auth/login", map[string]string{
+		"email":    "alice@example.com",
+		"password": "NewStrongPassword456!",
+	}, "", nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected re-login to succeed, got %d", rr.Code)
+	}
+	var bodyLoginResp struct {
+		RefreshToken string `json:"refresh_token"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &bodyLoginResp); err != nil || bodyLoginResp.RefreshToken == "" {
+		t.Fatalf("expected refresh_token on login, err=%v", err)
+	}
+	rr = doJSONRequest(t, env.handler, http.MethodPost, "/api/v1/auth/logout", map[string]string{
+		"refresh_token": bodyLoginResp.RefreshToken,
+	}, "", nil)
+	if rr.Code != http.StatusNoContent {
+		t.Fatalf("expected 204 on body logout, got %d", rr.Code)
+	}
+	rr = doJSONRequest(t, env.handler, http.MethodPost, "/api/v1/auth/refresh", map[string]string{
+		"refresh_token": bodyLoginResp.RefreshToken,
+	}, "", nil)
+	if rr.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 after body logout, got %d", rr.Code)
 	}
 }
 

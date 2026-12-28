@@ -3,12 +3,15 @@ package auth
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/mail"
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/adhes14/personal-finance-backend/internal/httpx"
 )
 
 const RefreshCookieName = "pf_refresh_token"
@@ -57,6 +60,10 @@ type loginRequest struct {
 	Password string `json:"password"`
 }
 
+type refreshTokenRequest struct {
+	RefreshToken string `json:"refresh_token"`
+}
+
 type passwordResetRequestBody struct {
 	Email string `json:"email"`
 }
@@ -67,24 +74,25 @@ type passwordResetConfirmBody struct {
 }
 
 type authResponse struct {
-	AccessToken string `json:"access_token"`
-	User        *User  `json:"user"`
+	AccessToken  string `json:"access_token"`
+	RefreshToken string `json:"refresh_token,omitempty"`
+	User         *User  `json:"user"`
 }
 
 func (h *Handler) Register(w http.ResponseWriter, r *http.Request) {
 	var req registerRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid request body")
+		httpx.WriteError(w, r, http.StatusBadRequest, "invalid request body", err)
 		return
 	}
 
 	email := strings.ToLower(strings.TrimSpace(req.Email))
 	if _, err := mail.ParseAddress(email); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid email address")
+		httpx.WriteError(w, r, http.StatusBadRequest, "invalid email address", err)
 		return
 	}
 	if len(req.Password) < 8 {
-		writeJSONError(w, http.StatusBadRequest, "password must be at least 8 characters")
+		httpx.WriteError(w, r, http.StatusBadRequest, "password must be at least 8 characters", errors.New("password length below minimum (8)"))
 		return
 	}
 
@@ -93,25 +101,23 @@ func (h *Handler) Register(w http.ResponseWriter, r *http.Request) {
 		baseCurrency = "USD"
 	}
 	if len(baseCurrency) > 10 {
-		writeJSONError(w, http.StatusBadRequest, "invalid base currency")
+		httpx.WriteError(w, r, http.StatusBadRequest, "invalid base currency", errors.New("base_currency exceeds 10 characters"))
 		return
 	}
 
 	hash, err := HashPassword(req.Password)
 	if err != nil {
-		slog.Error("hash password failed", "error", err)
-		writeJSONError(w, http.StatusInternalServerError, "could not create account")
+		httpx.WriteError(w, r, http.StatusInternalServerError, "could not create account", err)
 		return
 	}
 
 	user, err := h.repo.CreateUser(r.Context(), email, hash, baseCurrency)
 	if err != nil {
 		if errors.Is(err, ErrEmailExists) {
-			writeJSONError(w, http.StatusConflict, "an account with this email already exists")
+			httpx.WriteError(w, r, http.StatusConflict, "an account with this email already exists", err)
 			return
 		}
-		slog.Error("create user failed", "error", err)
-		writeJSONError(w, http.StatusInternalServerError, "could not create account")
+		httpx.WriteError(w, r, http.StatusInternalServerError, "could not create account", err)
 		return
 	}
 
@@ -121,7 +127,7 @@ func (h *Handler) Register(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 	var req loginRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid request body")
+		httpx.WriteError(w, r, http.StatusBadRequest, "invalid request body", err)
 		return
 	}
 
@@ -129,17 +135,20 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 	user, err := h.repo.GetUserByEmail(r.Context(), email)
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
-			writeJSONError(w, http.StatusUnauthorized, "invalid email or password")
+			httpx.WriteError(w, r, http.StatusUnauthorized, "invalid email or password", errors.New("user email not found"))
 			return
 		}
-		slog.Error("login lookup failed", "error", err)
-		writeJSONError(w, http.StatusInternalServerError, "authentication error")
+		httpx.WriteError(w, r, http.StatusInternalServerError, "authentication error", err)
 		return
 	}
 
 	ok, err := VerifyPassword(req.Password, user.PasswordHash)
 	if err != nil || !ok {
-		writeJSONError(w, http.StatusUnauthorized, "invalid email or password")
+		reason := err
+		if reason == nil {
+			reason = errors.New("password verification mismatch")
+		}
+		httpx.WriteError(w, r, http.StatusUnauthorized, "invalid email or password", reason)
 		return
 	}
 
@@ -147,50 +156,56 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) Refresh(w http.ResponseWriter, r *http.Request) {
-	cookie, err := r.Cookie(RefreshCookieName)
-	if err != nil || strings.TrimSpace(cookie.Value) == "" {
-		writeJSONError(w, http.StatusUnauthorized, "missing refresh token")
+	rawRefresh, source, err := h.extractRefreshToken(w, r)
+	if err != nil {
+		httpx.WriteError(w, r, http.StatusBadRequest, "invalid request body", err)
+		return
+	}
+	if rawRefresh == "" {
+		httpx.WriteError(w, r, http.StatusUnauthorized, "missing refresh token", errors.New("no refresh token in cookie or request body"))
 		return
 	}
 
 	newRawRefresh, err := generateOpaqueToken()
 	if err != nil {
-		slog.Error("generate refresh token failed", "error", err)
-		writeJSONError(w, http.StatusInternalServerError, "could not refresh session")
+		httpx.WriteError(w, r, http.StatusInternalServerError, "could not refresh session", err)
 		return
 	}
 
 	newExpires := time.Now().UTC().Add(h.refreshTokenTTL)
-	user, err := h.repo.RotateRefreshToken(r.Context(), cookie.Value, newRawRefresh, newExpires)
+	user, err := h.repo.RotateRefreshToken(r.Context(), rawRefresh, newRawRefresh, newExpires)
 	if err != nil {
 		if errors.Is(err, ErrTokenReused) || errors.Is(err, ErrInvalidRefreshToken) {
 			h.clearRefreshCookie(w)
-			writeJSONError(w, http.StatusUnauthorized, "invalid or expired refresh token")
+			httpx.WriteError(w, r, http.StatusUnauthorized, "invalid or expired refresh token", err)
 			return
 		}
-		slog.Error("rotate refresh token failed", "error", err)
-		writeJSONError(w, http.StatusInternalServerError, "could not refresh session")
+		httpx.WriteError(w, r, http.StatusInternalServerError, "could not refresh session", err)
 		return
 	}
 
 	accessToken, _, err := h.tokens.IssueAccessToken(user.ID, user.Email)
 	if err != nil {
-		slog.Error("issue access token failed", "error", err)
-		writeJSONError(w, http.StatusInternalServerError, "could not refresh session")
+		httpx.WriteError(w, r, http.StatusInternalServerError, "could not refresh session", err)
 		return
 	}
 
+	slog.Info("refresh token rotated", "user_id", user.ID.String(), "source", source)
 	h.setRefreshCookie(w, newRawRefresh, newExpires)
-	writeJSON(w, http.StatusOK, authResponse{
-		AccessToken: accessToken,
-		User:        user,
+	httpx.WriteJSON(w, http.StatusOK, authResponse{
+		AccessToken:  accessToken,
+		RefreshToken: newRawRefresh,
+		User:         user,
 	})
 }
 
 func (h *Handler) Logout(w http.ResponseWriter, r *http.Request) {
-	if cookie, err := r.Cookie(RefreshCookieName); err == nil && cookie.Value != "" {
-		if err := h.repo.RevokeRefreshToken(r.Context(), cookie.Value); err != nil {
-			slog.Warn("revoke refresh token on logout failed", "error", err)
+	rawRefresh, _, err := h.extractRefreshToken(w, r)
+	if err != nil {
+		slog.Warn("parse logout body failed", "reason", err.Error())
+	} else if rawRefresh != "" {
+		if err := h.repo.RevokeRefreshToken(r.Context(), rawRefresh); err != nil {
+			slog.Warn("revoke refresh token on logout failed", "reason", err.Error())
 		}
 	}
 	h.clearRefreshCookie(w)
@@ -220,67 +235,65 @@ func isValidCurrencyCode(code string) bool {
 func (h *Handler) Me(w http.ResponseWriter, r *http.Request) {
 	userID, ok := UserIDFromContext(r.Context())
 	if !ok {
-		writeJSONError(w, http.StatusUnauthorized, "unauthorized")
+		httpx.WriteError(w, r, http.StatusUnauthorized, "unauthorized", errors.New("missing authenticated user_id in context"))
 		return
 	}
 
 	user, err := h.repo.GetUserByID(r.Context(), userID)
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
-			writeJSONError(w, http.StatusNotFound, "user not found")
+			httpx.WriteError(w, r, http.StatusNotFound, "user not found", err)
 			return
 		}
-		slog.Error("get current user failed", "error", err)
-		writeJSONError(w, http.StatusInternalServerError, "could not load user")
+		httpx.WriteError(w, r, http.StatusInternalServerError, "could not load user", err)
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]*User{"user": user})
+	httpx.WriteJSON(w, http.StatusOK, map[string]*User{"user": user})
 }
 
 func (h *Handler) UpdateMe(w http.ResponseWriter, r *http.Request) {
 	userID, ok := UserIDFromContext(r.Context())
 	if !ok {
-		writeJSONError(w, http.StatusUnauthorized, "unauthorized")
+		httpx.WriteError(w, r, http.StatusUnauthorized, "unauthorized", errors.New("missing authenticated user_id in context"))
 		return
 	}
 
 	var req updateMeRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid request body")
+		httpx.WriteError(w, r, http.StatusBadRequest, "invalid request body", err)
 		return
 	}
 
 	baseCurrency := strings.ToUpper(strings.TrimSpace(req.BaseCurrency))
 	if !isValidCurrencyCode(baseCurrency) {
-		writeJSONError(w, http.StatusBadRequest, "base currency must be 2 to 10 characters (A-Z, 0-9, -, _)")
+		httpx.WriteError(w, r, http.StatusBadRequest, "base currency must be 2 to 10 characters (A-Z, 0-9, -, _)", errors.New("invalid base_currency format"))
 		return
 	}
 
 	user, err := h.repo.UpdateUserBaseCurrency(r.Context(), userID, baseCurrency)
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
-			writeJSONError(w, http.StatusNotFound, "user not found")
+			httpx.WriteError(w, r, http.StatusNotFound, "user not found", err)
 			return
 		}
-		slog.Error("update base currency failed", "error", err)
-		writeJSONError(w, http.StatusInternalServerError, "could not update base currency")
+		httpx.WriteError(w, r, http.StatusInternalServerError, "could not update base currency", err)
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]*User{"user": user})
+	httpx.WriteJSON(w, http.StatusOK, map[string]*User{"user": user})
 }
 
 func (h *Handler) RequestPasswordReset(w http.ResponseWriter, r *http.Request) {
 	var req passwordResetRequestBody
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid request body")
+		httpx.WriteError(w, r, http.StatusBadRequest, "invalid request body", err)
 		return
 	}
 
 	email := strings.ToLower(strings.TrimSpace(req.Email))
 	if _, err := mail.ParseAddress(email); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid email address")
+		httpx.WriteError(w, r, http.StatusBadRequest, "invalid email address", err)
 		return
 	}
 
@@ -292,98 +305,119 @@ func (h *Handler) RequestPasswordReset(w http.ResponseWriter, r *http.Request) {
 	user, err := h.repo.GetUserByEmail(r.Context(), email)
 	if err != nil {
 		if !errors.Is(err, ErrNotFound) {
-			slog.Error("password reset lookup failed", "error", err)
+			slog.Error("password reset lookup failed", "reason", err.Error())
 		}
-		writeJSON(w, http.StatusOK, genericMsg)
+		httpx.WriteJSON(w, http.StatusOK, genericMsg)
 		return
 	}
 
 	rawToken, err := generateOpaqueToken()
 	if err != nil {
-		slog.Error("generate reset token failed", "error", err)
-		writeJSON(w, http.StatusOK, genericMsg)
+		slog.Error("generate reset token failed", "reason", err.Error())
+		httpx.WriteJSON(w, http.StatusOK, genericMsg)
 		return
 	}
 
 	expiresAt := time.Now().UTC().Add(h.passwordResetTokenTTL)
 	if err := h.repo.CreatePasswordResetToken(r.Context(), user.ID, rawToken, expiresAt); err != nil {
-		slog.Error("store reset token failed", "error", err)
-		writeJSON(w, http.StatusOK, genericMsg)
+		slog.Error("store reset token failed", "reason", err.Error())
+		httpx.WriteJSON(w, http.StatusOK, genericMsg)
 		return
 	}
 
 	resetURL := h.appPublicURL + "/reset-password?token=" + url.QueryEscape(rawToken)
 	if err := h.mailer.SendPasswordReset(r.Context(), user.Email, resetURL, rawToken); err != nil {
-		slog.Error("send password reset email failed", "error", err)
+		slog.Error("send password reset email failed", "reason", err.Error())
 	}
 
-	writeJSON(w, http.StatusOK, genericMsg)
+	httpx.WriteJSON(w, http.StatusOK, genericMsg)
 }
 
 func (h *Handler) ConfirmPasswordReset(w http.ResponseWriter, r *http.Request) {
 	var req passwordResetConfirmBody
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid request body")
+		httpx.WriteError(w, r, http.StatusBadRequest, "invalid request body", err)
 		return
 	}
 
 	if strings.TrimSpace(req.Token) == "" {
-		writeJSONError(w, http.StatusBadRequest, "reset token is required")
+		httpx.WriteError(w, r, http.StatusBadRequest, "reset token is required", errors.New("empty reset token"))
 		return
 	}
 	if len(req.NewPassword) < 8 {
-		writeJSONError(w, http.StatusBadRequest, "new password must be at least 8 characters")
+		httpx.WriteError(w, r, http.StatusBadRequest, "new password must be at least 8 characters", errors.New("new password length below minimum (8)"))
 		return
 	}
 
 	hash, err := HashPassword(req.NewPassword)
 	if err != nil {
-		slog.Error("hash new password failed", "error", err)
-		writeJSONError(w, http.StatusInternalServerError, "could not reset password")
+		httpx.WriteError(w, r, http.StatusInternalServerError, "could not reset password", err)
 		return
 	}
 
 	if err := h.repo.ConsumePasswordResetToken(r.Context(), req.Token, hash); err != nil {
 		if errors.Is(err, ErrInvalidResetToken) {
-			writeJSONError(w, http.StatusBadRequest, "invalid or expired reset token")
+			httpx.WriteError(w, r, http.StatusBadRequest, "invalid or expired reset token", err)
 			return
 		}
-		slog.Error("consume reset token failed", "error", err)
-		writeJSONError(w, http.StatusInternalServerError, "could not reset password")
+		httpx.WriteError(w, r, http.StatusInternalServerError, "could not reset password", err)
 		return
 	}
 
 	h.clearRefreshCookie(w)
-	writeJSON(w, http.StatusOK, map[string]string{"message": "Password has been updated. Please sign in again."})
+	httpx.WriteJSON(w, http.StatusOK, map[string]string{"message": "Password has been updated. Please sign in again."})
 }
 
 func (h *Handler) issueSessionResponse(w http.ResponseWriter, r *http.Request, status int, user *User) {
 	accessToken, _, err := h.tokens.IssueAccessToken(user.ID, user.Email)
 	if err != nil {
-		slog.Error("issue access token failed", "error", err)
-		writeJSONError(w, http.StatusInternalServerError, "could not issue session")
+		httpx.WriteError(w, r, http.StatusInternalServerError, "could not issue session", err)
 		return
 	}
 
 	rawRefresh, err := generateOpaqueToken()
 	if err != nil {
-		slog.Error("generate refresh token failed", "error", err)
-		writeJSONError(w, http.StatusInternalServerError, "could not issue session")
+		httpx.WriteError(w, r, http.StatusInternalServerError, "could not issue session", err)
 		return
 	}
 
 	expiresAt := time.Now().UTC().Add(h.refreshTokenTTL)
 	if err := h.repo.CreateRefreshToken(r.Context(), user.ID, rawRefresh, expiresAt); err != nil {
-		slog.Error("store refresh token failed", "error", err)
-		writeJSONError(w, http.StatusInternalServerError, "could not issue session")
+		httpx.WriteError(w, r, http.StatusInternalServerError, "could not issue session", err)
 		return
 	}
 
 	h.setRefreshCookie(w, rawRefresh, expiresAt)
-	writeJSON(w, status, authResponse{
-		AccessToken: accessToken,
-		User:        user,
+	httpx.WriteJSON(w, status, authResponse{
+		AccessToken:  accessToken,
+		RefreshToken: rawRefresh,
+		User:         user,
 	})
+}
+
+func (h *Handler) extractRefreshToken(w http.ResponseWriter, r *http.Request) (token string, source string, err error) {
+	if cookie, cookieErr := r.Cookie(RefreshCookieName); cookieErr == nil {
+		if trimmed := strings.TrimSpace(cookie.Value); trimmed != "" {
+			return trimmed, "cookie", nil
+		}
+	}
+
+	if r.Body == nil {
+		return "", "", nil
+	}
+
+	var body refreshTokenRequest
+	if decodeErr := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); decodeErr != nil {
+		if errors.Is(decodeErr, io.EOF) {
+			return "", "", nil
+		}
+		return "", "", decodeErr
+	}
+
+	if trimmed := strings.TrimSpace(body.RefreshToken); trimmed != "" {
+		return trimmed, "body", nil
+	}
+	return "", "", nil
 }
 
 func (h *Handler) setRefreshCookie(w http.ResponseWriter, rawToken string, expiresAt time.Time) {
