@@ -1,0 +1,92 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/adhes14/personal-finance-backend/internal/auth"
+	"github.com/adhes14/personal-finance-backend/internal/config"
+	"github.com/adhes14/personal-finance-backend/internal/db"
+	"github.com/adhes14/personal-finance-backend/internal/server"
+	syncengine "github.com/adhes14/personal-finance-backend/internal/sync"
+)
+
+func main() {
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	slog.SetDefault(logger)
+
+	cfg := config.Load()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	pool, err := db.Connect(ctx, cfg.DatabaseURL)
+	if err != nil {
+		slog.Error("failed to connect to database", "error", err)
+		os.Exit(1)
+	}
+	defer pool.Close()
+
+	if err := db.RunMigrations(ctx, pool); err != nil {
+		slog.Error("failed to run database migrations", "error", err)
+		os.Exit(1)
+	}
+
+	var mailer auth.Mailer = auth.ConsoleMailer{}
+	if cfg.SMTPHost != "" {
+		mailer = auth.NewSMTPMailer(cfg.SMTPHost, cfg.SMTPPort, cfg.SMTPUser, cfg.SMTPPass, cfg.SMTPFrom)
+	}
+
+	tokens := auth.NewTokenManager(cfg.JWTSecret, cfg.AccessTokenTTL)
+	authRepo := auth.NewRepository(pool)
+	authHandler := auth.NewHandler(
+		authRepo,
+		tokens,
+		mailer,
+		cfg.RefreshTokenTTL,
+		cfg.PasswordResetTokenTTL,
+		cfg.CookieSecure,
+		cfg.CookieSameSite,
+		cfg.AppPublicURL,
+	)
+
+	syncRepo := syncengine.NewRepository(pool)
+	syncHandler := syncengine.NewHandler(syncRepo)
+
+	router := server.NewRouter(cfg, pool, authHandler, syncHandler, tokens)
+
+	srv := &http.Server{
+		Addr:              ":" + cfg.Port,
+		Handler:           router,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+
+	go func() {
+		slog.Info("starting server", "port", cfg.Port, "cors_origins", cfg.CORSAllowedOrigins)
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			slog.Error("server error", "error", err)
+			os.Exit(1)
+		}
+	}()
+
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
+	<-stop
+
+	slog.Info("shutting down server")
+	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer shutdownCancel()
+	if err := srv.Shutdown(shutdownCtx); err != nil {
+		slog.Error("graceful shutdown failed", "error", err)
+	}
+	slog.Info("server stopped")
+}

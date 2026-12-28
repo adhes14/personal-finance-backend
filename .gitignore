@@ -1,0 +1,16 @@
+# Binaries
+/server
+/bin/
+*.exe
+
+# Environment
+.env
+.env.local
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+
+# Coverage
+coverage.out
