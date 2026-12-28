@@ -552,3 +552,180 @@ func TestRegisterSeedsDefaultCategoriesAndUpdateBaseCurrency(t *testing.T) {
 		}
 	}
 }
+
+func TestSyncPhase3PlanningTransactionsAndRecurring(t *testing.T) {
+	env := setupTestEnv(t)
+	defer env.cleanup()
+
+	rr := doJSONRequest(t, env.handler, http.MethodPost, "/api/v1/auth/register", map[string]string{
+		"email":         "phase3@example.com",
+		"password":      "StrongPass123!",
+		"base_currency": "BOB",
+	}, "", nil)
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("register failed: %d %s", rr.Code, rr.Body.String())
+	}
+	var regResp struct {
+		AccessToken string    `json:"access_token"`
+		User        auth.User `json:"user"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &regResp); err != nil {
+		t.Fatalf("unmarshal register response: %v", err)
+	}
+
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	catID := uuid.New()
+	fromAccID := uuid.New()
+	toAccID := uuid.New()
+	planDefaultID := uuid.New()
+	planOverrideID := uuid.New()
+	tplID := uuid.New()
+	txDualID := uuid.New()
+	txRecID := uuid.New()
+	toAmount := "100.00000000"
+	implicitRate := "10.00000000"
+
+	pushReq := syncengine.SyncRequest{
+		Push: syncengine.SyncPayload{
+			AnnualPlans: []syncengine.AnnualPlan{
+				{
+					ID:            planDefaultID,
+					UserID:        regResp.User.ID,
+					CategoryID:    catID,
+					Year:          2026,
+					Month:         1,
+					PlannedAmount: "1200.00000000",
+					IsOverride:    false,
+					CreatedAt:     now,
+					UpdatedAt:     now,
+				},
+				{
+					ID:            planOverrideID,
+					UserID:        regResp.User.ID,
+					CategoryID:    catID,
+					Year:          2026,
+					Month:         6,
+					PlannedAmount: "1500.00000000",
+					IsOverride:    true,
+					CreatedAt:     now,
+					UpdatedAt:     now,
+				},
+			},
+			RecurringTemplates: []syncengine.RecurringTemplate{
+				{
+					ID:            tplID,
+					UserID:        regResp.User.ID,
+					Name:          "Monthly Rent",
+					Type:          "expense",
+					AccountID:     fromAccID,
+					CategoryID:    &catID,
+					DefaultAmount: "1200.00000000",
+					DayOfMonth:    31,
+					Note:          "Apartment",
+					IsActive:      true,
+					CreatedAt:     now,
+					UpdatedAt:     now,
+				},
+			},
+			Transactions: []syncengine.Transaction{
+				{
+					ID:                 txDualID,
+					UserID:             regResp.User.ID,
+					Type:               "transfer",
+					AccountID:          fromAccID,
+					ToAccountID:        &toAccID,
+					Amount:             "1000.00000000",
+					ToAmount:           &toAmount,
+					FrozenExchangeRate: "1.00000000",
+					ImplicitRate:       &implicitRate,
+					TransactionDate:    now,
+					Note:               "Buy USDC",
+					CreatedAt:          now,
+					UpdatedAt:          now,
+				},
+				{
+					ID:                  txRecID,
+					UserID:              regResp.User.ID,
+					Type:                "expense",
+					AccountID:           fromAccID,
+					CategoryID:          &catID,
+					Amount:              "1250.00000000",
+					FrozenExchangeRate:  "1.00000000",
+					TransactionDate:     now,
+					Note:                "Apartment",
+					RecurringTemplateID: &tplID,
+					CreatedAt:           now,
+					UpdatedAt:           now,
+				},
+			},
+		},
+	}
+
+	rr = doJSONRequest(t, env.handler, http.MethodPost, "/api/v1/sync", pushReq, regResp.AccessToken, nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("phase 3 push sync failed: %d %s", rr.Code, rr.Body.String())
+	}
+	var syncResp syncengine.SyncResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &syncResp); err != nil {
+		t.Fatalf("unmarshal sync response: %v", err)
+	}
+	if syncResp.Stats.PushedAccepted != 5 {
+		t.Fatalf("expected 5 accepted pushes, got %d", syncResp.Stats.PushedAccepted)
+	}
+	if len(syncResp.Pull.AnnualPlans) != 2 {
+		t.Fatalf("expected 2 annual plans, got %d", len(syncResp.Pull.AnnualPlans))
+	}
+	if len(syncResp.Pull.RecurringTemplates) != 1 {
+		t.Fatalf("expected 1 recurring template, got %d", len(syncResp.Pull.RecurringTemplates))
+	}
+	if len(syncResp.Pull.Transactions) != 2 {
+		t.Fatalf("expected 2 transactions, got %d", len(syncResp.Pull.Transactions))
+	}
+
+	var foundDual bool
+	for _, tx := range syncResp.Pull.Transactions {
+		if tx.ID == txDualID {
+			foundDual = true
+			if tx.ImplicitRate == nil || *tx.ImplicitRate != "10.00000000" {
+				t.Fatalf("expected implicit_rate 10.00000000, got %v", tx.ImplicitRate)
+			}
+			if tx.ToAmount == nil || *tx.ToAmount != "100.00000000" {
+				t.Fatalf("expected to_amount 100.00000000, got %v", tx.ToAmount)
+			}
+		}
+	}
+	if !foundDual {
+		t.Fatal("dual-unit transfer not returned in pull")
+	}
+
+	// Verify LWW soft-delete on annual plan override
+	deletedAt := now.Add(5 * time.Second)
+	delReq := syncengine.SyncRequest{
+		LastSyncedAt: &syncResp.ServerTime,
+		Push: syncengine.SyncPayload{
+			AnnualPlans: []syncengine.AnnualPlan{
+				{
+					ID:            planOverrideID,
+					UserID:        regResp.User.ID,
+					CategoryID:    catID,
+					Year:          2026,
+					Month:         6,
+					PlannedAmount: "1500.00000000",
+					IsOverride:    true,
+					CreatedAt:     now,
+					UpdatedAt:     deletedAt,
+					DeletedAt:     &deletedAt,
+				},
+			},
+		},
+	}
+	rr = doJSONRequest(t, env.handler, http.MethodPost, "/api/v1/sync", delReq, regResp.AccessToken, nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("soft-delete sync failed: %d %s", rr.Code, rr.Body.String())
+	}
+	var delResp syncengine.SyncResponse
+	_ = json.Unmarshal(rr.Body.Bytes(), &delResp)
+	if len(delResp.Pull.AnnualPlans) != 1 || delResp.Pull.AnnualPlans[0].DeletedAt == nil {
+		t.Fatalf("expected soft-deleted annual plan in delta pull, got %+v", delResp.Pull.AnnualPlans)
+	}
+}
