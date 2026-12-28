@@ -30,6 +30,7 @@ var defaultCategoryTaxonomy = []defaultCategorySpec{
 	{Type: "expense", Name: "Personal & Lifestyle", Subcategories: []string{"Clothing", "Entertainment", "Subscriptions"}},
 	{Type: "expense", Name: "Education"},
 	{Type: "expense", Name: "Taxes & Fees"},
+	{Type: "expense", Name: "Financing Costs", Subcategories: []string{"Loan Interest", "Debt Insurance"}},
 	{Type: "expense", Name: "Other Expenses"},
 
 	// Savings

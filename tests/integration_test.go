@@ -966,3 +966,157 @@ func TestPhase4ReconciliationSync(t *testing.T) {
 	}
 }
 
+func TestDebtManagementSync(t *testing.T) {
+	env := setupTestEnv(t)
+	defer env.cleanup()
+
+	rr := doJSONRequest(t, env.handler, http.MethodPost, "/api/v1/auth/register", map[string]string{
+		"email":         "debtuser@example.com",
+		"password":      "strong-password-123",
+		"base_currency": "BOB",
+	}, "", nil)
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("register failed: %d %s", rr.Code, rr.Body.String())
+	}
+	var regResp struct {
+		AccessToken string    `json:"access_token"`
+		User        auth.User `json:"user"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &regResp); err != nil {
+		t.Fatalf("unmarshal register: %v", err)
+	}
+
+	now := time.Now().UTC().Truncate(time.Second)
+	debtAccID := uuid.New()
+	bankAccID := uuid.New()
+	catPrincipalID := uuid.New()
+	catInterestID := uuid.New()
+	debtProfileID := uuid.New()
+	groupID := uuid.New()
+	txPrincipalID := uuid.New()
+	txInterestID := uuid.New()
+	compPrincipal := "principal"
+	compInterest := "interest"
+
+	pushReq := syncengine.SyncRequest{
+		Push: syncengine.SyncPayload{
+			Accounts: []syncengine.Account{
+				{
+					ID:             debtAccID,
+					UserID:         regResp.User.ID,
+					Name:           "Personal Loan",
+					Type:           "debt",
+					CurrencyUnit:   "BOB",
+					Precision:      2,
+					InitialBalance: "8500.00000000",
+					CreatedAt:      now,
+					UpdatedAt:      now,
+				},
+				{
+					ID:             bankAccID,
+					UserID:         regResp.User.ID,
+					Name:           "Main Bank",
+					Type:           "bank",
+					CurrencyUnit:   "BOB",
+					Precision:      2,
+					InitialBalance: "10000.00000000",
+					CreatedAt:      now,
+					UpdatedAt:      now,
+				},
+			},
+			DebtProfiles: []syncengine.DebtProfile{
+				{
+					ID:                    debtProfileID,
+					UserID:                regResp.User.ID,
+					AccountID:             debtAccID,
+					Name:                  "Short Term Loan",
+					Status:                "active",
+					PrincipalAmount:       "8500.00000000",
+					AnnualInterestRate:    "12.000000",
+					TermMonths:            6,
+					ScheduleType:          "french",
+					InsuranceMode:         "fixed_monthly",
+					InsuranceValue:        "25.00000000",
+					PrepaymentMode:        "reduce_installment",
+					DisbursementDate:      now,
+					FirstPaymentDate:      now.AddDate(0, 1, 0),
+					DisbursementAccountID: &bankAccID,
+					PrincipalCategoryID:   catPrincipalID,
+					InterestCategoryID:    &catInterestID,
+					LinkGoalOnPayment:     true,
+					AutoSyncPlan:          true,
+					Note:                  "Bank loan",
+					CreatedAt:             now,
+					UpdatedAt:             now,
+				},
+			},
+			Transactions: []syncengine.Transaction{
+				{
+					ID:                 txPrincipalID,
+					UserID:             regResp.User.ID,
+					Type:               "transfer",
+					AccountID:          bankAccID,
+					ToAccountID:        &debtAccID,
+					CategoryID:         &catPrincipalID,
+					Amount:             "1400.00000000",
+					FrozenExchangeRate: "1.00000000",
+					TransactionDate:    now,
+					Note:               "Installment 1 principal",
+					DebtProfileID:      &debtProfileID,
+					DebtPaymentGroupID: &groupID,
+					DebtComponent:      &compPrincipal,
+					CreatedAt:          now,
+					UpdatedAt:          now,
+				},
+				{
+					ID:                 txInterestID,
+					UserID:             regResp.User.ID,
+					Type:               "expense",
+					AccountID:          bankAccID,
+					CategoryID:         &catInterestID,
+					Amount:             "85.00000000",
+					FrozenExchangeRate: "1.00000000",
+					TransactionDate:    now,
+					Note:               "Installment 1 interest",
+					DebtProfileID:      &debtProfileID,
+					DebtPaymentGroupID: &groupID,
+					DebtComponent:      &compInterest,
+					CreatedAt:          now,
+					UpdatedAt:          now,
+				},
+			},
+		},
+	}
+
+	rr = doJSONRequest(t, env.handler, http.MethodPost, "/api/v1/sync", pushReq, regResp.AccessToken, nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("debt push sync failed: %d %s", rr.Code, rr.Body.String())
+	}
+	var syncResp syncengine.SyncResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &syncResp); err != nil {
+		t.Fatalf("unmarshal debt sync response: %v", err)
+	}
+	if len(syncResp.Pull.DebtProfiles) != 1 {
+		t.Fatalf("expected 1 debt_profile in pull, got %d", len(syncResp.Pull.DebtProfiles))
+	}
+	dp := syncResp.Pull.DebtProfiles[0]
+	if dp.ID != debtProfileID || dp.ScheduleType != "french" || dp.InsuranceMode != "fixed_monthly" {
+		t.Fatalf("unexpected debt_profile pulled: %+v", dp)
+	}
+	if len(syncResp.Pull.Transactions) != 2 {
+		t.Fatalf("expected 2 linked debt transactions, got %d", len(syncResp.Pull.Transactions))
+	}
+	for _, tx := range syncResp.Pull.Transactions {
+		if tx.DebtProfileID == nil || *tx.DebtProfileID != debtProfileID {
+			t.Fatalf("expected debt_profile_id on tx %s, got %+v", tx.ID, tx)
+		}
+		if tx.DebtPaymentGroupID == nil || *tx.DebtPaymentGroupID != groupID {
+			t.Fatalf("expected debt_payment_group_id on tx %s, got %+v", tx.ID, tx)
+		}
+		if tx.DebtComponent == nil || (*tx.DebtComponent != "principal" && *tx.DebtComponent != "interest") {
+			t.Fatalf("unexpected debt_component on tx %s: %+v", tx.ID, tx.DebtComponent)
+		}
+	}
+}
+
+
