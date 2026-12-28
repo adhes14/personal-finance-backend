@@ -197,6 +197,26 @@ func (h *Handler) Logout(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+type updateMeRequest struct {
+	BaseCurrency string `json:"base_currency"`
+}
+
+func isValidCurrencyCode(code string) bool {
+	if len(code) < 2 || len(code) > 10 {
+		return false
+	}
+	for i := 0; i < len(code); i++ {
+		c := code[i]
+		isAlpha := c >= 'A' && c <= 'Z'
+		isDigit := c >= '0' && c <= '9'
+		isSep := c == '_' || c == '-'
+		if !isAlpha && !isDigit && !isSep {
+			return false
+		}
+	}
+	return true
+}
+
 func (h *Handler) Me(w http.ResponseWriter, r *http.Request) {
 	userID, ok := UserIDFromContext(r.Context())
 	if !ok {
@@ -212,6 +232,39 @@ func (h *Handler) Me(w http.ResponseWriter, r *http.Request) {
 		}
 		slog.Error("get current user failed", "error", err)
 		writeJSONError(w, http.StatusInternalServerError, "could not load user")
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]*User{"user": user})
+}
+
+func (h *Handler) UpdateMe(w http.ResponseWriter, r *http.Request) {
+	userID, ok := UserIDFromContext(r.Context())
+	if !ok {
+		writeJSONError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+
+	var req updateMeRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+
+	baseCurrency := strings.ToUpper(strings.TrimSpace(req.BaseCurrency))
+	if !isValidCurrencyCode(baseCurrency) {
+		writeJSONError(w, http.StatusBadRequest, "base currency must be 2 to 10 characters (A-Z, 0-9, -, _)")
+		return
+	}
+
+	user, err := h.repo.UpdateUserBaseCurrency(r.Context(), userID, baseCurrency)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			writeJSONError(w, http.StatusNotFound, "user not found")
+			return
+		}
+		slog.Error("update base currency failed", "error", err)
+		writeJSONError(w, http.StatusInternalServerError, "could not update base currency")
 		return
 	}
 

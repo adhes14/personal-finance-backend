@@ -61,6 +61,7 @@ func NewRouter(cfg config.Config, pool *pgxpool.Pool, authHandler *auth.Handler,
 			r.Group(func(r chi.Router) {
 				r.Use(auth.RequireAuth(tokens))
 				r.Get("/me", authHandler.Me)
+				r.Patch("/me", authHandler.UpdateMe)
 			})
 		})
 

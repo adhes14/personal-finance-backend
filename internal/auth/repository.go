@@ -51,9 +51,15 @@ func NewRepository(pool *pgxpool.Pool) *Repository {
 }
 
 func (r *Repository) CreateUser(ctx context.Context, email, passwordHash, baseCurrency string) (*User, error) {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("begin create user tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
 	id := uuid.New()
 	var u User
-	err := r.pool.QueryRow(ctx, `
+	err = tx.QueryRow(ctx, `
 		INSERT INTO users (id, email, password_hash, base_currency, created_at, updated_at)
 		VALUES ($1, $2, $3, $4, NOW(), NOW())
 		RETURNING id, email, password_hash, base_currency, created_at, updated_at
@@ -66,6 +72,34 @@ func (r *Repository) CreateUser(ctx context.Context, email, passwordHash, baseCu
 			return nil, ErrEmailExists
 		}
 		return nil, fmt.Errorf("insert user: %w", err)
+	}
+
+	if err := seedDefaultCategories(ctx, tx, u.ID, u.CreatedAt.UTC()); err != nil {
+		return nil, err
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("commit create user tx: %w", err)
+	}
+
+	return &u, nil
+}
+
+func (r *Repository) UpdateUserBaseCurrency(ctx context.Context, userID uuid.UUID, baseCurrency string) (*User, error) {
+	var u User
+	err := r.pool.QueryRow(ctx, `
+		UPDATE users
+		SET base_currency = $2, updated_at = NOW()
+		WHERE id = $1
+		RETURNING id, email, password_hash, base_currency, created_at, updated_at
+	`, userID, baseCurrency).Scan(
+		&u.ID, &u.Email, &u.PasswordHash, &u.BaseCurrency, &u.CreatedAt, &u.UpdatedAt,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("update user base currency: %w", err)
 	}
 	return &u, nil
 }
