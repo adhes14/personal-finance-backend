@@ -26,6 +26,8 @@ type Config struct {
 	SMTPUser              string
 	SMTPPass              string
 	SMTPFrom              string
+	EnablePprof           bool
+	PprofAddr             string
 }
 
 // Load reads configuration from the environment with safe local defaults.
@@ -83,6 +85,8 @@ func Load() Config {
 		SMTPUser:              os.Getenv("SMTP_USER"),
 		SMTPPass:              os.Getenv("SMTP_PASS"),
 		SMTPFrom:              getEnv("SMTP_FROM", "noreply@personal-finance.local"),
+		EnablePprof:           getEnvBool("ENABLE_PPROF", false),
+		PprofAddr:             getEnv("PPROF_ADDR", "127.0.0.1:6060"),
 	}
 }
 
