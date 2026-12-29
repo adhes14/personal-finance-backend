@@ -21,7 +21,9 @@ COPY --from=builder /server /server
 
 USER appuser
 
-ENV PORT=8080
+ENV PORT=8080 \
+    GOMEMLIMIT=180MiB \
+    GOGC=100
 EXPOSE 8080
 
 ENTRYPOINT ["/server"]

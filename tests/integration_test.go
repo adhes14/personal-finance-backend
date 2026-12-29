@@ -38,7 +38,7 @@ type testEnv struct {
 	cleanup func()
 }
 
-func setupTestEnv(t *testing.T) *testEnv {
+func setupTestEnv(t testing.TB) *testEnv {
 	t.Helper()
 
 	dbURL := os.Getenv("TEST_DATABASE_URL")
@@ -65,6 +65,7 @@ func setupTestEnv(t *testing.T) *testEnv {
 			reconciliation_checkpoints,
 			recurring_templates,
 			transactions,
+			debt_profiles,
 			annual_plans,
 			categories,
 			exchange_rates,
@@ -113,7 +114,7 @@ func setupTestEnv(t *testing.T) *testEnv {
 	}
 }
 
-func doJSONRequest(t *testing.T, h http.Handler, method, path string, body any, bearer string, cookies []*http.Cookie) *httptest.ResponseRecorder {
+func doJSONRequest(t testing.TB, h http.Handler, method, path string, body any, bearer string, cookies []*http.Cookie) *httptest.ResponseRecorder {
 	t.Helper()
 	var buf bytes.Buffer
 	if body != nil {
