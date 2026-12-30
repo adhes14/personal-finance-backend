@@ -11,13 +11,24 @@ import (
 	"github.com/adhes14/personal-finance-backend/internal/httpx"
 )
 
+type authStateContextKeyType struct{}
+
+var authStateContextKey = authStateContextKeyType{}
+
 // UserIDFromContext returns the authenticated user ID stored by RequireAuth.
 func UserIDFromContext(ctx context.Context) (uuid.UUID, bool) {
 	return httpx.UserIDFromContext(ctx)
 }
 
-// RequireAuth validates the Bearer JWT access token and attaches user_id to the request context.
-func RequireAuth(tm *TokenManager) func(http.Handler) http.Handler {
+// AuthStateFromContext returns the authenticated user's live authorization state stored by RequireAuth.
+func AuthStateFromContext(ctx context.Context) (*AuthState, bool) {
+	state, ok := ctx.Value(authStateContextKey).(*AuthState)
+	return state, ok && state != nil
+}
+
+// RequireAuth validates the Bearer JWT access token, verifies the user is still active in Postgres,
+// and attaches user_id and AuthState to the request context.
+func RequireAuth(tm *TokenManager, repo *Repository) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			authHeader := r.Header.Get("Authorization")
@@ -38,8 +49,59 @@ func RequireAuth(tm *TokenManager) func(http.Handler) http.Handler {
 				return
 			}
 
+			state, err := repo.GetUserAuthState(r.Context(), userID)
+			if err != nil {
+				if errors.Is(err, ErrNotFound) {
+					httpx.WriteError(w, r, http.StatusUnauthorized, "user account not found", err)
+					return
+				}
+				httpx.WriteError(w, r, http.StatusInternalServerError, "could not verify session", err)
+				return
+			}
+			if !state.IsActive {
+				httpx.WriteError(w, r, http.StatusForbidden, "account is deactivated", ErrAccountDeactivated)
+				return
+			}
+
 			ctx := httpx.WithUserID(r.Context(), userID)
+			ctx = context.WithValue(ctx, authStateContextKey, state)
 			next.ServeHTTP(w, r.WithContext(ctx))
+		})
+	}
+}
+
+// RequirePasswordChanged blocks access to application/admin routes until the user replaces their temporary password.
+func RequirePasswordChanged() func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			state, ok := AuthStateFromContext(r.Context())
+			if !ok {
+				httpx.WriteError(w, r, http.StatusUnauthorized, "unauthorized", errors.New("missing auth state in context"))
+				return
+			}
+			if state.MustChangePassword {
+				httpx.WriteError(w, r, http.StatusForbidden, "password change required", errors.New("user must change temporary password"))
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+// RequireAdmin allows only users with the admin role.
+func RequireAdmin() func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			state, ok := AuthStateFromContext(r.Context())
+			if !ok {
+				httpx.WriteError(w, r, http.StatusUnauthorized, "unauthorized", errors.New("missing auth state in context"))
+				return
+			}
+			if state.Role != RoleAdmin {
+				httpx.WriteError(w, r, http.StatusForbidden, "administrator access required", errors.New("user lacks admin role"))
+				return
+			}
+			next.ServeHTTP(w, r)
 		})
 	}
 }

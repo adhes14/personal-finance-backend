@@ -6,7 +6,9 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"math/big"
 	"strings"
+	"unicode"
 
 	"golang.org/x/crypto/argon2"
 )
@@ -17,7 +19,89 @@ const (
 	argonThreads   uint8  = 1
 	argonKeyLen    uint32 = 32
 	argonSaltLen          = 16
+
+	tempPasswordLength = 12
 )
+
+const (
+	upperChars   = "ABCDEFGHJKLMNPQRSTUVWXYZ"
+	lowerChars   = "abcdefghijkmnopqrstuvwxyz"
+	digitChars   = "23456789"
+	specialChars = "!@#$%^&*()-_=+"
+)
+
+// ValidateStrongPassword enforces the required password policy:
+// at least 8 characters with uppercase, lowercase, number, and special symbol.
+func ValidateStrongPassword(password string) error {
+	if len([]rune(password)) < 8 {
+		return errors.New("password must be at least 8 characters long")
+	}
+
+	var hasUpper, hasLower, hasDigit, hasSpecial bool
+	for _, r := range password {
+		switch {
+		case unicode.IsUpper(r):
+			hasUpper = true
+		case unicode.IsLower(r):
+			hasLower = true
+		case unicode.IsDigit(r):
+			hasDigit = true
+		case unicode.IsPunct(r) || unicode.IsSymbol(r):
+			hasSpecial = true
+		}
+	}
+
+	if !hasUpper || !hasLower || !hasDigit || !hasSpecial {
+		return errors.New("password must include at least one uppercase letter, one lowercase letter, one number, and one special symbol")
+	}
+	return nil
+}
+
+// GenerateTemporaryPassword returns a random password satisfying ValidateStrongPassword
+// without visually ambiguous characters (0, O, 1, l, I).
+func GenerateTemporaryPassword() (string, error) {
+	allChars := upperChars + lowerChars + digitChars + specialChars
+	buf := make([]byte, tempPasswordLength)
+
+	pick := func(charset string) (byte, error) {
+		n, err := rand.Int(rand.Reader, big.NewInt(int64(len(charset))))
+		if err != nil {
+			return 0, fmt.Errorf("generate random password character: %w", err)
+		}
+		return charset[n.Int64()], nil
+	}
+
+	var err error
+	if buf[0], err = pick(upperChars); err != nil {
+		return "", err
+	}
+	if buf[1], err = pick(lowerChars); err != nil {
+		return "", err
+	}
+	if buf[2], err = pick(digitChars); err != nil {
+		return "", err
+	}
+	if buf[3], err = pick(specialChars); err != nil {
+		return "", err
+	}
+	for i := 4; i < len(buf); i++ {
+		if buf[i], err = pick(allChars); err != nil {
+			return "", err
+		}
+	}
+
+	// Fisher-Yates shuffle using crypto/rand.
+	for i := len(buf) - 1; i > 0; i-- {
+		jBig, err := rand.Int(rand.Reader, big.NewInt(int64(i+1)))
+		if err != nil {
+			return "", fmt.Errorf("shuffle password: %w", err)
+		}
+		j := int(jBig.Int64())
+		buf[i], buf[j] = buf[j], buf[i]
+	}
+
+	return string(buf), nil
+}
 
 // HashPassword hashes a plaintext password using Argon2id and returns a PHC-encoded string.
 func HashPassword(password string) (string, error) {

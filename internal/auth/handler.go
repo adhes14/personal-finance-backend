@@ -49,10 +49,16 @@ func NewHandler(
 	}
 }
 
-type registerRequest struct {
+type accessRequestBody struct {
 	Email        string `json:"email"`
-	Password     string `json:"password"`
+	FullName     string `json:"full_name"`
 	BaseCurrency string `json:"base_currency"`
+	Note         string `json:"note"`
+}
+
+type changePasswordBody struct {
+	CurrentPassword string `json:"current_password"`
+	NewPassword     string `json:"new_password"`
 }
 
 type loginRequest struct {
@@ -80,7 +86,17 @@ type authResponse struct {
 }
 
 func (h *Handler) Register(w http.ResponseWriter, r *http.Request) {
-	var req registerRequest
+	httpx.WriteError(
+		w,
+		r,
+		http.StatusForbidden,
+		"public registration is disabled; please request access",
+		errors.New("public register endpoint disabled"),
+	)
+}
+
+func (h *Handler) RequestAccess(w http.ResponseWriter, r *http.Request) {
+	var req accessRequestBody
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
 		httpx.WriteError(w, r, http.StatusBadRequest, "invalid request body", err)
 		return
@@ -91,8 +107,10 @@ func (h *Handler) Register(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, http.StatusBadRequest, "invalid email address", err)
 		return
 	}
-	if len(req.Password) < 8 {
-		httpx.WriteError(w, r, http.StatusBadRequest, "password must be at least 8 characters", errors.New("password length below minimum (8)"))
+
+	fullName := strings.TrimSpace(req.FullName)
+	if len(fullName) < 2 || len(fullName) > 120 {
+		httpx.WriteError(w, r, http.StatusBadRequest, "full name must be between 2 and 120 characters", errors.New("invalid full_name length"))
 		return
 	}
 
@@ -100,28 +118,35 @@ func (h *Handler) Register(w http.ResponseWriter, r *http.Request) {
 	if baseCurrency == "" {
 		baseCurrency = "USD"
 	}
-	if len(baseCurrency) > 10 {
-		httpx.WriteError(w, r, http.StatusBadRequest, "invalid base currency", errors.New("base_currency exceeds 10 characters"))
+	if !isValidCurrencyCode(baseCurrency) {
+		httpx.WriteError(w, r, http.StatusBadRequest, "base currency must be 2 to 10 characters (A-Z, 0-9, -, _)", errors.New("invalid base_currency format"))
 		return
 	}
 
-	hash, err := HashPassword(req.Password)
-	if err != nil {
-		httpx.WriteError(w, r, http.StatusInternalServerError, "could not create account", err)
+	note := strings.TrimSpace(req.Note)
+	if len(note) > 500 {
+		httpx.WriteError(w, r, http.StatusBadRequest, "note must be 500 characters or fewer", errors.New("note exceeds max length"))
 		return
 	}
 
-	user, err := h.repo.CreateUser(r.Context(), email, hash, baseCurrency)
+	created, err := h.repo.CreateAccessRequest(r.Context(), email, fullName, baseCurrency, note)
 	if err != nil {
 		if errors.Is(err, ErrEmailExists) {
 			httpx.WriteError(w, r, http.StatusConflict, "an account with this email already exists", err)
 			return
 		}
-		httpx.WriteError(w, r, http.StatusInternalServerError, "could not create account", err)
+		if errors.Is(err, ErrPendingRequestExists) {
+			httpx.WriteError(w, r, http.StatusConflict, "a pending access request already exists for this email", err)
+			return
+		}
+		httpx.WriteError(w, r, http.StatusInternalServerError, "could not submit access request", err)
 		return
 	}
 
-	h.issueSessionResponse(w, r, http.StatusCreated, user)
+	httpx.WriteJSON(w, http.StatusCreated, map[string]any{
+		"message": "Your access request has been submitted. An administrator will review it.",
+		"request": created,
+	})
 }
 
 func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
@@ -152,6 +177,19 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !user.IsActive {
+		httpx.WriteError(w, r, http.StatusForbidden, "account is deactivated", ErrAccountDeactivated)
+		return
+	}
+
+	if err := h.repo.TouchUserLogin(r.Context(), user.ID); err != nil {
+		slog.Warn("failed to update last_login_at", "user_id", user.ID.String(), "reason", err.Error())
+	} else {
+		now := time.Now().UTC()
+		user.LastLoginAt = &now
+		user.LastSeenAt = &now
+	}
+
 	h.issueSessionResponse(w, r, http.StatusOK, user)
 }
 
@@ -175,6 +213,11 @@ func (h *Handler) Refresh(w http.ResponseWriter, r *http.Request) {
 	newExpires := time.Now().UTC().Add(h.refreshTokenTTL)
 	user, err := h.repo.RotateRefreshToken(r.Context(), rawRefresh, newRawRefresh, newExpires)
 	if err != nil {
+		if errors.Is(err, ErrAccountDeactivated) {
+			h.clearRefreshCookie(w)
+			httpx.WriteError(w, r, http.StatusForbidden, "account is deactivated", err)
+			return
+		}
 		if errors.Is(err, ErrTokenReused) || errors.Is(err, ErrInvalidRefreshToken) {
 			h.clearRefreshCookie(w)
 			httpx.WriteError(w, r, http.StatusUnauthorized, "invalid or expired refresh token", err)
@@ -344,8 +387,8 @@ func (h *Handler) ConfirmPasswordReset(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, http.StatusBadRequest, "reset token is required", errors.New("empty reset token"))
 		return
 	}
-	if len(req.NewPassword) < 8 {
-		httpx.WriteError(w, r, http.StatusBadRequest, "new password must be at least 8 characters", errors.New("new password length below minimum (8)"))
+	if err := ValidateStrongPassword(req.NewPassword); err != nil {
+		httpx.WriteError(w, r, http.StatusBadRequest, err.Error(), err)
 		return
 	}
 
@@ -356,6 +399,10 @@ func (h *Handler) ConfirmPasswordReset(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := h.repo.ConsumePasswordResetToken(r.Context(), req.Token, hash); err != nil {
+		if errors.Is(err, ErrAccountDeactivated) {
+			httpx.WriteError(w, r, http.StatusForbidden, "account is deactivated", err)
+			return
+		}
 		if errors.Is(err, ErrInvalidResetToken) {
 			httpx.WriteError(w, r, http.StatusBadRequest, "invalid or expired reset token", err)
 			return
@@ -366,6 +413,72 @@ func (h *Handler) ConfirmPasswordReset(w http.ResponseWriter, r *http.Request) {
 
 	h.clearRefreshCookie(w)
 	httpx.WriteJSON(w, http.StatusOK, map[string]string{"message": "Password has been updated. Please sign in again."})
+}
+
+func (h *Handler) ChangePassword(w http.ResponseWriter, r *http.Request) {
+	userID, ok := UserIDFromContext(r.Context())
+	if !ok {
+		httpx.WriteError(w, r, http.StatusUnauthorized, "unauthorized", errors.New("missing authenticated user_id in context"))
+		return
+	}
+
+	var req changePasswordBody
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
+		httpx.WriteError(w, r, http.StatusBadRequest, "invalid request body", err)
+		return
+	}
+
+	if req.CurrentPassword == "" {
+		httpx.WriteError(w, r, http.StatusBadRequest, "current password is required", errors.New("empty current_password"))
+		return
+	}
+	if err := ValidateStrongPassword(req.NewPassword); err != nil {
+		httpx.WriteError(w, r, http.StatusBadRequest, err.Error(), err)
+		return
+	}
+	if req.CurrentPassword == req.NewPassword {
+		httpx.WriteError(w, r, http.StatusBadRequest, "new password must be different from your current password", errors.New("new password matches current password"))
+		return
+	}
+
+	user, err := h.repo.GetUserByID(r.Context(), userID)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			httpx.WriteError(w, r, http.StatusNotFound, "user not found", err)
+			return
+		}
+		httpx.WriteError(w, r, http.StatusInternalServerError, "could not load user", err)
+		return
+	}
+
+	if !user.IsActive {
+		httpx.WriteError(w, r, http.StatusForbidden, "account is deactivated", ErrAccountDeactivated)
+		return
+	}
+
+	matches, err := VerifyPassword(req.CurrentPassword, user.PasswordHash)
+	if err != nil || !matches {
+		httpx.WriteError(w, r, http.StatusUnauthorized, "current password is incorrect", errors.New("current password mismatch"))
+		return
+	}
+
+	newHash, err := HashPassword(req.NewPassword)
+	if err != nil {
+		httpx.WriteError(w, r, http.StatusInternalServerError, "could not update password", err)
+		return
+	}
+
+	updatedUser, err := h.repo.ChangePassword(r.Context(), userID, newHash)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			httpx.WriteError(w, r, http.StatusForbidden, "account is deactivated", err)
+			return
+		}
+		httpx.WriteError(w, r, http.StatusInternalServerError, "could not update password", err)
+		return
+	}
+
+	h.issueSessionResponse(w, r, http.StatusOK, updatedUser)
 }
 
 func (h *Handler) issueSessionResponse(w http.ResponseWriter, r *http.Request, status int, user *User) {
