@@ -48,12 +48,12 @@ Ultra-low-RAM Go (Chi) + PostgreSQL backend implementing **Phase 1** of the Pers
 ```env
 DATABASE_URL=${{Postgres.DATABASE_URL}}
 JWT_SECRET=<generate-with-openssl-rand-base64-48>
-CORS_ALLOWED_ORIGINS=https://adhes14.github.io
+CORS_ALLOWED_ORIGINS=https://<your-site>.netlify.app
 COOKIE_SECURE=true
 COOKIE_SAMESITE=none
-APP_PUBLIC_URL=https://adhes14.github.io/personal-finance-frontend
+APP_PUBLIC_URL=https://<your-site>.netlify.app
 ```
 
-> **Note:** `COOKIE_SAMESITE=none` and `COOKIE_SECURE=true` are required when the frontend is hosted on GitHub Pages (`adhes14.github.io`) and calls the Railway API cross-origin.
+> **Note:** `COOKIE_SAMESITE=none` and `COOKIE_SECURE=true` are required when the frontend is hosted on Netlify (`https://<your-site>.netlify.app`) and calls the Railway API cross-origin. Do not include a trailing slash in `CORS_ALLOWED_ORIGINS`.
 
 Migrations run automatically on container startup and `/health` is used for Railway healthchecks.
