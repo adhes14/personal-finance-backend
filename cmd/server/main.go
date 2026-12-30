@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/adhes14/personal-finance-backend/internal/admin"
 	"github.com/adhes14/personal-finance-backend/internal/auth"
 	"github.com/adhes14/personal-finance-backend/internal/config"
 	"github.com/adhes14/personal-finance-backend/internal/db"
@@ -58,9 +59,12 @@ func main() {
 	)
 
 	syncRepo := syncengine.NewRepository(pool)
-	syncHandler := syncengine.NewHandler(syncRepo)
+	syncHandler := syncengine.NewHandler(syncRepo, authRepo)
 
-	router := server.NewRouter(cfg, pool, authHandler, syncHandler, tokens)
+	adminRepo := admin.NewRepository(pool)
+	adminHandler := admin.NewHandler(adminRepo, mailer, cfg.AppPublicURL)
+
+	router := server.NewRouter(cfg, pool, authHandler, syncHandler, tokens, authRepo, adminHandler)
 
 	srv := &http.Server{
 		Addr:              ":" + cfg.Port,

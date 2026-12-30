@@ -17,20 +17,79 @@ import (
 )
 
 var (
-	ErrEmailExists         = errors.New("email already exists")
-	ErrNotFound            = errors.New("not found")
-	ErrInvalidRefreshToken = errors.New("invalid refresh token")
-	ErrTokenReused         = errors.New("refresh token already revoked")
-	ErrInvalidResetToken   = errors.New("invalid or expired password reset token")
+	ErrEmailExists               = errors.New("email already exists")
+	ErrPendingRequestExists      = errors.New("pending access request already exists")
+	ErrAccountDeactivated        = errors.New("account is deactivated")
+	ErrNotFound                  = errors.New("not found")
+	ErrInvalidRefreshToken       = errors.New("invalid refresh token")
+	ErrTokenReused               = errors.New("refresh token already revoked")
+	ErrInvalidResetToken         = errors.New("invalid or expired password reset token")
+)
+
+const (
+	RoleUser  = "user"
+	RoleAdmin = "admin"
 )
 
 type User struct {
-	ID           uuid.UUID `json:"id"`
-	Email        string    `json:"email"`
-	PasswordHash string    `json:"-"`
-	BaseCurrency string    `json:"base_currency"`
-	CreatedAt    time.Time `json:"created_at"`
-	UpdatedAt    time.Time `json:"updated_at"`
+	ID                 uuid.UUID  `json:"id"`
+	Email              string     `json:"email"`
+	FullName           string     `json:"full_name"`
+	PasswordHash       string     `json:"-"`
+	BaseCurrency       string     `json:"base_currency"`
+	Role               string     `json:"role"`
+	IsActive           bool       `json:"is_active"`
+	MustChangePassword bool       `json:"must_change_password"`
+	LastLoginAt        *time.Time `json:"last_login_at"`
+	LastSeenAt         *time.Time `json:"last_seen_at"`
+	CreatedAt          time.Time  `json:"created_at"`
+	UpdatedAt          time.Time  `json:"updated_at"`
+}
+
+type AuthState struct {
+	ID                 uuid.UUID
+	Role               string
+	IsActive           bool
+	MustChangePassword bool
+}
+
+type AccessRequest struct {
+	ID              uuid.UUID  `json:"id"`
+	Email           string     `json:"email"`
+	FullName        string     `json:"full_name"`
+	BaseCurrency    string     `json:"base_currency"`
+	Note            string     `json:"note"`
+	Status          string     `json:"status"`
+	ReviewedBy      *uuid.UUID `json:"reviewed_by,omitempty"`
+	ReviewedAt      *time.Time `json:"reviewed_at,omitempty"`
+	RejectionReason string     `json:"rejection_reason,omitempty"`
+	CreatedUserID   *uuid.UUID `json:"created_user_id,omitempty"`
+	CreatedAt       time.Time  `json:"created_at"`
+	UpdatedAt       time.Time  `json:"updated_at"`
+}
+
+const userSelectCols = `id, email, full_name, password_hash, base_currency, role, is_active, must_change_password, last_login_at, last_seen_at, created_at, updated_at`
+
+func scanUser(row pgx.Row) (*User, error) {
+	var u User
+	err := row.Scan(
+		&u.ID,
+		&u.Email,
+		&u.FullName,
+		&u.PasswordHash,
+		&u.BaseCurrency,
+		&u.Role,
+		&u.IsActive,
+		&u.MustChangePassword,
+		&u.LastLoginAt,
+		&u.LastSeenAt,
+		&u.CreatedAt,
+		&u.UpdatedAt,
+	)
+	if err != nil {
+		return nil, err
+	}
+	return &u, nil
 }
 
 type RefreshToken struct {
@@ -58,14 +117,12 @@ func (r *Repository) CreateUser(ctx context.Context, email, passwordHash, baseCu
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	id := uuid.New()
-	var u User
-	err = tx.QueryRow(ctx, `
-		INSERT INTO users (id, email, password_hash, base_currency, created_at, updated_at)
-		VALUES ($1, $2, $3, $4, NOW(), NOW())
-		RETURNING id, email, password_hash, base_currency, created_at, updated_at
-	`, id, email, passwordHash, baseCurrency).Scan(
-		&u.ID, &u.Email, &u.PasswordHash, &u.BaseCurrency, &u.CreatedAt, &u.UpdatedAt,
-	)
+	u, err := scanUser(tx.QueryRow(ctx, `
+		INSERT INTO users (id, email, full_name, password_hash, base_currency, role, is_active, must_change_password, created_at, updated_at)
+		VALUES ($1, $2, '', $3, $4, 'user', TRUE, FALSE, NOW(), NOW())
+		RETURNING `+userSelectCols,
+		id, email, passwordHash, baseCurrency,
+	))
 	if err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
@@ -82,58 +139,161 @@ func (r *Repository) CreateUser(ctx context.Context, email, passwordHash, baseCu
 		return nil, fmt.Errorf("commit create user tx: %w", err)
 	}
 
-	return &u, nil
+	return u, nil
+}
+
+func (r *Repository) CreateAccessRequest(ctx context.Context, email, fullName, baseCurrency, note string) (*AccessRequest, error) {
+	var userExists bool
+	if err := r.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM users WHERE LOWER(email) = LOWER($1))`, email).Scan(&userExists); err != nil {
+		return nil, fmt.Errorf("check existing user email: %w", err)
+	}
+	if userExists {
+		return nil, ErrEmailExists
+	}
+
+	var req AccessRequest
+	err := r.pool.QueryRow(ctx, `
+		INSERT INTO access_requests (id, email, full_name, base_currency, note, status, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, 'pending', NOW(), NOW())
+		RETURNING id, email, full_name, base_currency, note, status, reviewed_by, reviewed_at, rejection_reason, created_user_id, created_at, updated_at
+	`, uuid.New(), email, fullName, baseCurrency, note).Scan(
+		&req.ID, &req.Email, &req.FullName, &req.BaseCurrency, &req.Note, &req.Status,
+		&req.ReviewedBy, &req.ReviewedAt, &req.RejectionReason, &req.CreatedUserID,
+		&req.CreatedAt, &req.UpdatedAt,
+	)
+	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+			return nil, ErrPendingRequestExists
+		}
+		return nil, fmt.Errorf("insert access request: %w", err)
+	}
+	return &req, nil
+}
+
+func (r *Repository) GetUserAuthState(ctx context.Context, userID uuid.UUID) (*AuthState, error) {
+	var s AuthState
+	err := r.pool.QueryRow(ctx, `
+		SELECT id, role, is_active, must_change_password
+		FROM users
+		WHERE id = $1
+	`, userID).Scan(&s.ID, &s.Role, &s.IsActive, &s.MustChangePassword)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("get user auth state: %w", err)
+	}
+	return &s, nil
+}
+
+func (r *Repository) TouchUserLogin(ctx context.Context, userID uuid.UUID) error {
+	_, err := r.pool.Exec(ctx, `
+		UPDATE users
+		SET last_login_at = NOW(), last_seen_at = NOW()
+		WHERE id = $1
+	`, userID)
+	if err != nil {
+		return fmt.Errorf("touch user login: %w", err)
+	}
+	return nil
+}
+
+func (r *Repository) TouchUserSeen(ctx context.Context, userID uuid.UUID) error {
+	_, err := r.pool.Exec(ctx, `
+		UPDATE users
+		SET last_seen_at = NOW()
+		WHERE id = $1
+		  AND (last_seen_at IS NULL OR last_seen_at < NOW() - INTERVAL '5 minutes')
+	`, userID)
+	if err != nil {
+		return fmt.Errorf("touch user seen: %w", err)
+	}
+	return nil
 }
 
 func (r *Repository) UpdateUserBaseCurrency(ctx context.Context, userID uuid.UUID, baseCurrency string) (*User, error) {
-	var u User
-	err := r.pool.QueryRow(ctx, `
+	u, err := scanUser(r.pool.QueryRow(ctx, `
 		UPDATE users
 		SET base_currency = $2, updated_at = NOW()
 		WHERE id = $1
-		RETURNING id, email, password_hash, base_currency, created_at, updated_at
-	`, userID, baseCurrency).Scan(
-		&u.ID, &u.Email, &u.PasswordHash, &u.BaseCurrency, &u.CreatedAt, &u.UpdatedAt,
-	)
+		RETURNING `+userSelectCols,
+		userID, baseCurrency,
+	))
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNotFound
 		}
 		return nil, fmt.Errorf("update user base currency: %w", err)
 	}
-	return &u, nil
+	return u, nil
+}
+
+func (r *Repository) ChangePassword(ctx context.Context, userID uuid.UUID, newPasswordHash string) (*User, error) {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("begin change password tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	u, err := scanUser(tx.QueryRow(ctx, `
+		UPDATE users
+		SET password_hash = $2,
+		    must_change_password = FALSE,
+		    updated_at = NOW()
+		WHERE id = $1 AND is_active = TRUE
+		RETURNING `+userSelectCols,
+		userID, newPasswordHash,
+	))
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("update user password: %w", err)
+	}
+
+	if _, err := tx.Exec(ctx, `
+		UPDATE refresh_tokens
+		SET revoked_at = NOW()
+		WHERE user_id = $1 AND revoked_at IS NULL
+	`, userID); err != nil {
+		return nil, fmt.Errorf("revoke refresh tokens on password change: %w", err)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("commit change password tx: %w", err)
+	}
+	return u, nil
 }
 
 func (r *Repository) GetUserByEmail(ctx context.Context, email string) (*User, error) {
-	var u User
-	err := r.pool.QueryRow(ctx, `
-		SELECT id, email, password_hash, base_currency, created_at, updated_at
+	u, err := scanUser(r.pool.QueryRow(ctx, `
+		SELECT `+userSelectCols+`
 		FROM users
-		WHERE email = $1
-	`, email).Scan(&u.ID, &u.Email, &u.PasswordHash, &u.BaseCurrency, &u.CreatedAt, &u.UpdatedAt)
+		WHERE LOWER(email) = LOWER($1)
+	`, email))
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNotFound
 		}
 		return nil, fmt.Errorf("get user by email: %w", err)
 	}
-	return &u, nil
+	return u, nil
 }
 
 func (r *Repository) GetUserByID(ctx context.Context, userID uuid.UUID) (*User, error) {
-	var u User
-	err := r.pool.QueryRow(ctx, `
-		SELECT id, email, password_hash, base_currency, created_at, updated_at
+	u, err := scanUser(r.pool.QueryRow(ctx, `
+		SELECT `+userSelectCols+`
 		FROM users
 		WHERE id = $1
-	`, userID).Scan(&u.ID, &u.Email, &u.PasswordHash, &u.BaseCurrency, &u.CreatedAt, &u.UpdatedAt)
+	`, userID))
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNotFound
 		}
 		return nil, fmt.Errorf("get user by id: %w", err)
 	}
-	return &u, nil
+	return u, nil
 }
 
 func (r *Repository) CreateRefreshToken(ctx context.Context, userID uuid.UUID, rawToken string, expiresAt time.Time) error {
@@ -148,7 +308,7 @@ func (r *Repository) CreateRefreshToken(ctx context.Context, userID uuid.UUID, r
 }
 
 // RotateRefreshToken atomically verifies an existing refresh token, detects token reuse,
-// revokes the old token, and inserts a replacement refresh token.
+// checks that the account is active, revokes the old token, and inserts a replacement refresh token.
 func (r *Repository) RotateRefreshToken(ctx context.Context, oldRawToken, newRawToken string, newExpiresAt time.Time) (*User, error) {
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
@@ -189,6 +349,28 @@ func (r *Repository) RotateRefreshToken(ctx context.Context, oldRawToken, newRaw
 		return nil, fmt.Errorf("token_id=%s expired_at=%s: %w", rt.ID, rt.ExpiresAt.UTC().Format(time.RFC3339), ErrInvalidRefreshToken)
 	}
 
+	u, err := scanUser(tx.QueryRow(ctx, `
+		SELECT `+userSelectCols+`
+		FROM users
+		WHERE id = $1
+	`, rt.UserID))
+	if err != nil {
+		return nil, fmt.Errorf("load user for refresh: %w", err)
+	}
+	if !u.IsActive {
+		if _, err := tx.Exec(ctx, `
+			UPDATE refresh_tokens
+			SET revoked_at = NOW()
+			WHERE user_id = $1 AND revoked_at IS NULL
+		`, rt.UserID); err != nil {
+			return nil, fmt.Errorf("revoke deactivated user sessions: %w", err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return nil, fmt.Errorf("commit deactivated revocation: %w", err)
+		}
+		return nil, ErrAccountDeactivated
+	}
+
 	if _, err := tx.Exec(ctx, `UPDATE refresh_tokens SET revoked_at = NOW() WHERE id = $1`, rt.ID); err != nil {
 		return nil, fmt.Errorf("revoke old refresh token: %w", err)
 	}
@@ -200,20 +382,11 @@ func (r *Repository) RotateRefreshToken(ctx context.Context, oldRawToken, newRaw
 		return nil, fmt.Errorf("insert rotated refresh token: %w", err)
 	}
 
-	var u User
-	if err := tx.QueryRow(ctx, `
-		SELECT id, email, password_hash, base_currency, created_at, updated_at
-		FROM users
-		WHERE id = $1
-	`, rt.UserID).Scan(&u.ID, &u.Email, &u.PasswordHash, &u.BaseCurrency, &u.CreatedAt, &u.UpdatedAt); err != nil {
-		return nil, fmt.Errorf("load user for refresh: %w", err)
-	}
-
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("commit rotate tx: %w", err)
 	}
 
-	return &u, nil
+	return u, nil
 }
 
 func (r *Repository) RevokeRefreshToken(ctx context.Context, rawToken string) error {
@@ -240,7 +413,7 @@ func (r *Repository) CreatePasswordResetToken(ctx context.Context, userID uuid.U
 }
 
 // ConsumePasswordResetToken atomically verifies and consumes a single-use reset token,
-// updates the user's password hash, and revokes all active refresh tokens.
+// updates the user's password hash, clears must_change_password, and revokes all active refresh tokens.
 func (r *Repository) ConsumePasswordResetToken(ctx context.Context, rawToken, newPasswordHash string) error {
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
@@ -270,13 +443,23 @@ func (r *Repository) ConsumePasswordResetToken(ctx context.Context, rawToken, ne
 		return ErrInvalidResetToken
 	}
 
+	var isActive bool
+	if err := tx.QueryRow(ctx, `SELECT is_active FROM users WHERE id = $1`, userID).Scan(&isActive); err != nil {
+		return fmt.Errorf("check user active status: %w", err)
+	}
+	if !isActive {
+		return ErrAccountDeactivated
+	}
+
 	if _, err := tx.Exec(ctx, `UPDATE password_reset_tokens SET used_at = NOW() WHERE id = $1`, tokenID); err != nil {
 		return fmt.Errorf("mark reset token used: %w", err)
 	}
 
 	if _, err := tx.Exec(ctx, `
 		UPDATE users
-		SET password_hash = $2, updated_at = NOW()
+		SET password_hash = $2,
+		    must_change_password = FALSE,
+		    updated_at = NOW()
 		WHERE id = $1
 	`, userID, newPasswordHash); err != nil {
 		return fmt.Errorf("update user password: %w", err)

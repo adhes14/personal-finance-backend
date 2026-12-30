@@ -51,8 +51,12 @@ var defaultCategoryTaxonomy = []defaultCategorySpec{
 	{Type: "debt", Name: "Other Debt"},
 }
 
-// seedDefaultCategories inserts the 2-level starter category catalog for a newly
-// registered user within the caller's transaction so every device pulls it on first sync.
+// SeedDefaultCategories inserts the 2-level starter category catalog for a newly
+// created user within the caller's transaction so every device pulls it on first sync.
+func SeedDefaultCategories(ctx context.Context, tx pgx.Tx, userID uuid.UUID, now time.Time) error {
+	return seedDefaultCategories(ctx, tx, userID, now)
+}
+
 func seedDefaultCategories(ctx context.Context, tx pgx.Tx, userID uuid.UUID, now time.Time) error {
 	ts := now.UTC()
 	parentOrder := make(map[string]int32)

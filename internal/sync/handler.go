@@ -1,9 +1,13 @@
 package syncengine
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
+
+	"github.com/google/uuid"
 
 	"github.com/adhes14/personal-finance-backend/internal/auth"
 	"github.com/adhes14/personal-finance-backend/internal/httpx"
@@ -11,12 +15,21 @@ import (
 
 const maxSyncBodyBytes = 5 << 20 // 5 MB
 
-type Handler struct {
-	repo *Repository
+type ActivityTracker interface {
+	TouchUserSeen(ctx context.Context, userID uuid.UUID) error
 }
 
-func NewHandler(repo *Repository) *Handler {
-	return &Handler{repo: repo}
+type Handler struct {
+	repo     *Repository
+	activity ActivityTracker
+}
+
+func NewHandler(repo *Repository, activity ...ActivityTracker) *Handler {
+	var tracker ActivityTracker
+	if len(activity) > 0 {
+		tracker = activity[0]
+	}
+	return &Handler{repo: repo, activity: tracker}
 }
 
 func (h *Handler) Sync(w http.ResponseWriter, r *http.Request) {
@@ -37,6 +50,12 @@ func (h *Handler) Sync(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		httpx.WriteError(w, r, http.StatusInternalServerError, "synchronization failed", err)
 		return
+	}
+
+	if h.activity != nil {
+		if err := h.activity.TouchUserSeen(r.Context(), userID); err != nil {
+			slog.Warn("failed to update last_seen_at on sync", "user_id", userID.String(), "reason", err.Error())
+		}
 	}
 
 	httpx.WriteJSON(w, http.StatusOK, resp)

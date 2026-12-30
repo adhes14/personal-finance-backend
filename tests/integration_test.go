@@ -11,7 +11,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/adhes14/personal-finance-backend/internal/admin"
 	"github.com/adhes14/personal-finance-backend/internal/auth"
 	"github.com/adhes14/personal-finance-backend/internal/config"
 	"github.com/adhes14/personal-finance-backend/internal/db"
@@ -20,9 +22,10 @@ import (
 )
 
 type captureMailer struct {
-	lastEmail string
-	lastURL   string
-	lastToken string
+	lastEmail        string
+	lastURL          string
+	lastToken        string
+	lastTempPassword string
 }
 
 func (m *captureMailer) SendPasswordReset(_ context.Context, toEmail, resetURL, rawToken string) error {
@@ -32,10 +35,23 @@ func (m *captureMailer) SendPasswordReset(_ context.Context, toEmail, resetURL, 
 	return nil
 }
 
+func (m *captureMailer) SendTemporaryPassword(_ context.Context, toEmail, _ string, tempPassword, loginURL string, _ bool) error {
+	m.lastEmail = toEmail
+	m.lastURL = loginURL
+	m.lastTempPassword = tempPassword
+	return nil
+}
+
+func (m *captureMailer) IsSMTPConfigured() bool {
+	return true
+}
+
 type testEnv struct {
-	handler http.Handler
-	mailer  *captureMailer
-	cleanup func()
+	handler  http.Handler
+	mailer   *captureMailer
+	pool     *pgxpool.Pool
+	authRepo *auth.Repository
+	cleanup  func()
 }
 
 func setupTestEnv(t testing.TB) *testEnv {
@@ -70,6 +86,7 @@ func setupTestEnv(t testing.TB) *testEnv {
 			categories,
 			exchange_rates,
 			accounts,
+			access_requests,
 			password_reset_tokens,
 			refresh_tokens,
 			users
@@ -103,14 +120,19 @@ func setupTestEnv(t testing.TB) *testEnv {
 	)
 
 	syncRepo := syncengine.NewRepository(pool)
-	syncHandler := syncengine.NewHandler(syncRepo)
+	syncHandler := syncengine.NewHandler(syncRepo, authRepo)
 
-	router := server.NewRouter(cfg, pool, authHandler, syncHandler, tokens)
+	adminRepo := admin.NewRepository(pool)
+	adminHandler := admin.NewHandler(adminRepo, mailer, cfg.AppPublicURL)
+
+	router := server.NewRouter(cfg, pool, authHandler, syncHandler, tokens, authRepo, adminHandler)
 
 	return &testEnv{
-		handler: router,
-		mailer:  mailer,
-		cleanup: func() { pool.Close() },
+		handler:  router,
+		mailer:   mailer,
+		pool:     pool,
+		authRepo: authRepo,
+		cleanup:  func() { pool.Close() },
 	}
 }
 
