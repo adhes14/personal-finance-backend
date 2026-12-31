@@ -11,10 +11,25 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/adhes14/personal-finance-backend/internal/httpx"
 )
 
 const RefreshCookieName = "pf_refresh_token"
+
+// AIQuotaReader reports a user's remaining daily AI quota without consuming it.
+type AIQuotaReader interface {
+	RemainingToday(userID uuid.UUID) (remaining int, dailyLimit int)
+}
+
+// AIStatus describes server-level AI availability and per-user daily quota.
+type AIStatus struct {
+	Configured     bool   `json:"configured"`
+	Reason         string `json:"reason,omitempty"` // "" | "server_not_configured" | "daily_limit_reached"
+	RemainingToday *int   `json:"remaining_today,omitempty"`
+	DailyLimit     *int   `json:"daily_limit,omitempty"`
+}
 
 type Handler struct {
 	repo                  *Repository
@@ -26,11 +41,36 @@ type Handler struct {
 	cookieSameSite        http.SameSite
 	appPublicURL          string
 	aiConfigured          bool
+	aiLimiter             AIQuotaReader
 }
 
 // SetAIConfigured records whether the server has an AI provider API key configured.
 func (h *Handler) SetAIConfigured(configured bool) {
 	h.aiConfigured = configured
+}
+
+// SetAILimiter attaches an optional quota reader so auth endpoints can expose remaining daily AI requests.
+func (h *Handler) SetAILimiter(limiter AIQuotaReader) {
+	h.aiLimiter = limiter
+}
+
+func (h *Handler) buildAIStatus(userID uuid.UUID) AIStatus {
+	if !h.aiConfigured {
+		return AIStatus{
+			Configured: false,
+			Reason:     "server_not_configured",
+		}
+	}
+	status := AIStatus{Configured: true}
+	if h.aiLimiter != nil {
+		rem, limit := h.aiLimiter.RemainingToday(userID)
+		status.RemainingToday = &rem
+		status.DailyLimit = &limit
+		if rem <= 0 {
+			status.Reason = "daily_limit_reached"
+		}
+	}
+	return status
 }
 
 func NewHandler(
@@ -87,10 +127,11 @@ type passwordResetConfirmBody struct {
 }
 
 type authResponse struct {
-	AccessToken  string `json:"access_token"`
-	RefreshToken string `json:"refresh_token,omitempty"`
-	User         *User  `json:"user"`
-	AIConfigured bool   `json:"ai_configured"`
+	AccessToken  string   `json:"access_token"`
+	RefreshToken string   `json:"refresh_token,omitempty"`
+	User         *User    `json:"user"`
+	AIConfigured bool     `json:"ai_configured"`
+	AIStatus     AIStatus `json:"ai_status"`
 }
 
 func (h *Handler) Register(w http.ResponseWriter, r *http.Request) {
@@ -236,7 +277,7 @@ func (h *Handler) Refresh(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	accessToken, _, err := h.tokens.IssueAccessToken(user.ID, user.Email)
+	accessToken, _, err := h.tokens.IssueAccessToken(user.ID, user.Email, user.TokenVersion)
 	if err != nil {
 		httpx.WriteError(w, r, http.StatusInternalServerError, "could not refresh session", err)
 		return
@@ -248,6 +289,8 @@ func (h *Handler) Refresh(w http.ResponseWriter, r *http.Request) {
 		AccessToken:  accessToken,
 		RefreshToken: newRawRefresh,
 		User:         user,
+		AIConfigured: h.aiConfigured,
+		AIStatus:     h.buildAIStatus(user.ID),
 	})
 }
 
@@ -304,6 +347,7 @@ func (h *Handler) Me(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
 		"user":          user,
 		"ai_configured": h.aiConfigured,
+		"ai_status":     h.buildAIStatus(user.ID),
 	})
 }
 
@@ -494,7 +538,7 @@ func (h *Handler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) issueSessionResponse(w http.ResponseWriter, r *http.Request, status int, user *User) {
-	accessToken, _, err := h.tokens.IssueAccessToken(user.ID, user.Email)
+	accessToken, _, err := h.tokens.IssueAccessToken(user.ID, user.Email, user.TokenVersion)
 	if err != nil {
 		httpx.WriteError(w, r, http.StatusInternalServerError, "could not issue session", err)
 		return
@@ -518,6 +562,7 @@ func (h *Handler) issueSessionResponse(w http.ResponseWriter, r *http.Request, s
 		RefreshToken: rawRefresh,
 		User:         user,
 		AIConfigured: h.aiConfigured,
+		AIStatus:     h.buildAIStatus(user.ID),
 	})
 }
 

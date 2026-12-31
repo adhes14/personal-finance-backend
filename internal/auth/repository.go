@@ -41,6 +41,7 @@ type User struct {
 	IsActive           bool       `json:"is_active"`
 	MustChangePassword bool       `json:"must_change_password"`
 	AIEnabled          bool       `json:"ai_enabled"`
+	TokenVersion       int        `json:"-"`
 	LastLoginAt        *time.Time `json:"last_login_at"`
 	LastSeenAt         *time.Time `json:"last_seen_at"`
 	CreatedAt          time.Time  `json:"created_at"`
@@ -53,6 +54,7 @@ type AuthState struct {
 	IsActive           bool
 	MustChangePassword bool
 	AIEnabled          bool
+	TokenVersion       int
 }
 
 type AccessRequest struct {
@@ -71,7 +73,7 @@ type AccessRequest struct {
 	UpdatedAt       time.Time  `json:"updated_at"`
 }
 
-const userSelectCols = `id, email, full_name, password_hash, base_currency, role, is_active, must_change_password, ai_enabled, last_login_at, last_seen_at, created_at, updated_at`
+const userSelectCols = `id, email, full_name, password_hash, base_currency, role, is_active, must_change_password, ai_enabled, token_version, last_login_at, last_seen_at, created_at, updated_at`
 
 func scanUser(row pgx.Row) (*User, error) {
 	var u User
@@ -85,6 +87,7 @@ func scanUser(row pgx.Row) (*User, error) {
 		&u.IsActive,
 		&u.MustChangePassword,
 		&u.AIEnabled,
+		&u.TokenVersion,
 		&u.LastLoginAt,
 		&u.LastSeenAt,
 		&u.CreatedAt,
@@ -179,10 +182,10 @@ func (r *Repository) CreateAccessRequest(ctx context.Context, email, fullName, b
 func (r *Repository) GetUserAuthState(ctx context.Context, userID uuid.UUID) (*AuthState, error) {
 	var s AuthState
 	err := r.pool.QueryRow(ctx, `
-		SELECT id, role, is_active, must_change_password, ai_enabled
+		SELECT id, role, is_active, must_change_password, ai_enabled, token_version
 		FROM users
 		WHERE id = $1
-	`, userID).Scan(&s.ID, &s.Role, &s.IsActive, &s.MustChangePassword, &s.AIEnabled)
+	`, userID).Scan(&s.ID, &s.Role, &s.IsActive, &s.MustChangePassword, &s.AIEnabled, &s.TokenVersion)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNotFound
@@ -245,6 +248,7 @@ func (r *Repository) ChangePassword(ctx context.Context, userID uuid.UUID, newPa
 		UPDATE users
 		SET password_hash = $2,
 		    must_change_password = FALSE,
+		    token_version = token_version + 1,
 		    updated_at = NOW()
 		WHERE id = $1 AND is_active = TRUE
 		RETURNING `+userSelectCols,
@@ -464,6 +468,7 @@ func (r *Repository) ConsumePasswordResetToken(ctx context.Context, rawToken, ne
 		UPDATE users
 		SET password_hash = $2,
 		    must_change_password = FALSE,
+		    token_version = token_version + 1,
 		    updated_at = NOW()
 		WHERE id = $1
 	`, userID, newPasswordHash); err != nil {

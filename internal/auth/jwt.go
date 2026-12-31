@@ -11,7 +11,8 @@ import (
 
 // Claims represents the JWT payload for access tokens.
 type Claims struct {
-	Email string `json:"email"`
+	Email        string `json:"email"`
+	TokenVersion int    `json:"tv,omitempty"`
 	jwt.RegisteredClaims
 }
 
@@ -28,11 +29,12 @@ func NewTokenManager(secret string, ttl time.Duration) *TokenManager {
 	}
 }
 
-func (tm *TokenManager) IssueAccessToken(userID uuid.UUID, email string) (string, time.Time, error) {
+func (tm *TokenManager) IssueAccessToken(userID uuid.UUID, email string, tokenVersion int) (string, time.Time, error) {
 	now := time.Now().UTC()
 	expiresAt := now.Add(tm.ttl)
 	claims := Claims{
-		Email: email,
+		Email:        email,
+		TokenVersion: tokenVersion,
 		RegisteredClaims: jwt.RegisteredClaims{
 			Subject:   userID.String(),
 			IssuedAt:  jwt.NewNumericDate(now),
@@ -48,7 +50,7 @@ func (tm *TokenManager) IssueAccessToken(userID uuid.UUID, email string) (string
 	return signed, expiresAt, nil
 }
 
-func (tm *TokenManager) ParseAccessToken(tokenString string) (uuid.UUID, string, error) {
+func (tm *TokenManager) ParseAccessToken(tokenString string) (uuid.UUID, string, int, error) {
 	parsed, err := jwt.ParseWithClaims(tokenString, &Claims{}, func(token *jwt.Token) (any, error) {
 		if _, ok := token.Method.(*jwt.SigningMethodHMAC); !ok {
 			return nil, fmt.Errorf("unexpected signing method: %v", token.Header["alg"])
@@ -56,18 +58,18 @@ func (tm *TokenManager) ParseAccessToken(tokenString string) (uuid.UUID, string,
 		return tm.secret, nil
 	})
 	if err != nil {
-		return uuid.Nil, "", err
+		return uuid.Nil, "", 0, err
 	}
 
 	claims, ok := parsed.Claims.(*Claims)
 	if !ok || !parsed.Valid {
-		return uuid.Nil, "", errors.New("invalid token claims")
+		return uuid.Nil, "", 0, errors.New("invalid token claims")
 	}
 
 	userID, err := uuid.Parse(claims.Subject)
 	if err != nil {
-		return uuid.Nil, "", errors.New("invalid subject uuid")
+		return uuid.Nil, "", 0, errors.New("invalid subject uuid")
 	}
 
-	return userID, claims.Email, nil
+	return userID, claims.Email, claims.TokenVersion, nil
 }
