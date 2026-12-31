@@ -1,6 +1,7 @@
 package syncengine
 
 import (
+	"encoding/json"
 	"time"
 
 	"github.com/google/uuid"
@@ -32,6 +33,7 @@ type SyncPayload struct {
 	DebtProfiles              []DebtProfile              `json:"debt_profiles"`
 	RecurringTemplates        []RecurringTemplate        `json:"recurring_templates"`
 	ReconciliationCheckpoints []ReconciliationCheckpoint `json:"reconciliation_checkpoints"`
+	MonthlyClosings           []MonthlyClosing           `json:"monthly_closings"`
 }
 
 func newEmptyPayload() SyncPayload {
@@ -44,6 +46,7 @@ func newEmptyPayload() SyncPayload {
 		DebtProfiles:              []DebtProfile{},
 		RecurringTemplates:        []RecurringTemplate{},
 		ReconciliationCheckpoints: []ReconciliationCheckpoint{},
+		MonthlyClosings:           []MonthlyClosing{},
 	}
 }
 
@@ -188,4 +191,24 @@ type ReconciliationCheckpoint struct {
 	UpdatedAt               time.Time  `json:"updated_at"`
 	DeletedAt               *time.Time `json:"deleted_at"`
 	ServerUpdatedAt         time.Time  `json:"server_updated_at"`
+}
+
+type MonthlyClosing struct {
+	ID                    uuid.UUID       `json:"id"`
+	UserID                uuid.UUID       `json:"user_id"`
+	Year                  int16           `json:"year"`
+	Month                 int16           `json:"month"`
+	BaseCurrency          string          `json:"base_currency"`
+	TotalSavedFromBudget  string          `json:"total_saved_from_budget"`
+	TotalRolledOver       string          `json:"total_rolled_over"`
+	TotalDrawnFromSavings string          `json:"total_drawn_from_savings"`
+	NetResult             string          `json:"net_result"`
+	ItemsJSON             json.RawMessage `json:"items_json"`
+	SavingsTransactionID  *uuid.UUID      `json:"savings_transaction_id"`
+	Note                  string          `json:"note"`
+	ClosedAt              time.Time       `json:"closed_at"`
+	CreatedAt             time.Time       `json:"created_at"`
+	UpdatedAt             time.Time       `json:"updated_at"`
+	DeletedAt             *time.Time      `json:"deleted_at"`
+	ServerUpdatedAt       time.Time       `json:"server_updated_at"`
 }

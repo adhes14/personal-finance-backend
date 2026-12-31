@@ -43,7 +43,7 @@ func RequireAuth(tm *TokenManager, repo *Repository) func(http.Handler) http.Han
 				return
 			}
 
-			userID, _, err := tm.ParseAccessToken(rawToken)
+			userID, _, tokenVersion, err := tm.ParseAccessToken(rawToken)
 			if err != nil {
 				httpx.WriteError(w, r, http.StatusUnauthorized, "invalid or expired access token", err)
 				return
@@ -60,6 +60,10 @@ func RequireAuth(tm *TokenManager, repo *Repository) func(http.Handler) http.Han
 			}
 			if !state.IsActive {
 				httpx.WriteError(w, r, http.StatusForbidden, "account is deactivated", ErrAccountDeactivated)
+				return
+			}
+			if tokenVersion != state.TokenVersion {
+				httpx.WriteError(w, r, http.StatusUnauthorized, "session invalidated, please sign in again", errors.New("access token version mismatch"))
 				return
 			}
 

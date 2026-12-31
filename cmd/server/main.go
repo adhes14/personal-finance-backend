@@ -70,6 +70,7 @@ func main() {
 		cfg.AppPublicURL,
 	)
 	authHandler.SetAIConfigured(aiConfigured)
+	authHandler.SetAILimiter(aiLimiter)
 
 	syncRepo := syncengine.NewRepository(pool)
 	syncHandler := syncengine.NewHandler(syncRepo, authRepo)

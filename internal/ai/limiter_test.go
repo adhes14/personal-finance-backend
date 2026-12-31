@@ -57,3 +57,35 @@ func TestRateLimiterPerMinuteAndDay(t *testing.T) {
 		t.Fatalf("r6 = %+v, want allowed=true remaining=2 after day reset", r6)
 	}
 }
+
+func TestRateLimiterRemainingToday(t *testing.T) {
+	now := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+	limiter := NewRateLimiter(5, 2)
+	limiter.now = func() time.Time { return now }
+
+	userID := uuid.New()
+
+	rem, capVal := limiter.RemainingToday(userID)
+	if rem != 2 || capVal != 2 {
+		t.Fatalf("initial RemainingToday = (%d, %d), want (2, 2)", rem, capVal)
+	}
+
+	limiter.Allow(userID)
+	rem, capVal = limiter.RemainingToday(userID)
+	if rem != 1 || capVal != 2 {
+		t.Fatalf("after 1 Allow RemainingToday = (%d, %d), want (1, 2)", rem, capVal)
+	}
+
+	limiter.Allow(userID)
+	rem, capVal = limiter.RemainingToday(userID)
+	if rem != 0 || capVal != 2 {
+		t.Fatalf("after 2 Allow RemainingToday = (%d, %d), want (0, 2)", rem, capVal)
+	}
+
+	// Next UTC day resets remaining count.
+	now = time.Date(2027, 1, 1, 0, 0, 5, 0, time.UTC)
+	rem, capVal = limiter.RemainingToday(userID)
+	if rem != 2 || capVal != 2 {
+		t.Fatalf("next day RemainingToday = (%d, %d), want (2, 2)", rem, capVal)
+	}
+}

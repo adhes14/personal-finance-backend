@@ -22,7 +22,7 @@ var (
 	ErrCannotModifySelf    = errors.New("cannot perform this action on your own account")
 )
 
-const userSelectCols = `id, email, full_name, password_hash, base_currency, role, is_active, must_change_password, ai_enabled, last_login_at, last_seen_at, created_at, updated_at`
+const userSelectCols = `id, email, full_name, password_hash, base_currency, role, is_active, must_change_password, ai_enabled, token_version, last_login_at, last_seen_at, created_at, updated_at`
 
 type Repository struct {
 	pool *pgxpool.Pool
@@ -44,6 +44,7 @@ func scanUser(row pgx.Row) (*auth.User, error) {
 		&u.IsActive,
 		&u.MustChangePassword,
 		&u.AIEnabled,
+		&u.TokenVersion,
 		&u.LastLoginAt,
 		&u.LastSeenAt,
 		&u.CreatedAt,
@@ -473,6 +474,7 @@ func (r *Repository) ResetUserPassword(ctx context.Context, targetID uuid.UUID, 
 		UPDATE users
 		SET password_hash = $2,
 		    must_change_password = TRUE,
+		    token_version = token_version + 1,
 		    updated_at = NOW()
 		WHERE id = $1
 		RETURNING `+userSelectCols,

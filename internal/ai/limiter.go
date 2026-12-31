@@ -120,3 +120,24 @@ func (l *RateLimiter) Allow(userID uuid.UUID) RateLimitResult {
 		RemainingToday: l.perDay - b.dayCount,
 	}
 }
+
+// RemainingToday returns the user's remaining requests for the current UTC day and the configured daily cap.
+func (l *RateLimiter) RemainingToday(userID uuid.UUID) (remaining int, dailyLimit int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	now := l.now().UTC()
+	dayKey := now.Format("2006-01-02")
+
+	b, ok := l.buckets[userID]
+	if !ok || b.dayKey != dayKey {
+		return l.perDay, l.perDay
+	}
+
+	rem := l.perDay - b.dayCount
+	if rem < 0 {
+		rem = 0
+	}
+	return rem, l.perDay
+}
+

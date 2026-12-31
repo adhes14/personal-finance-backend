@@ -92,6 +92,13 @@ func (r *Repository) ProcessSync(ctx context.Context, userID uuid.UUID, req Sync
 	stats.PushedAccepted += acc
 	stats.PushedIgnored += ign
 
+	acc, ign, err = pushMonthlyClosings(ctx, tx, userID, serverTime, req.Push.MonthlyClosings)
+	if err != nil {
+		return nil, err
+	}
+	stats.PushedAccepted += acc
+	stats.PushedIgnored += ign
+
 	pull := newEmptyPayload()
 
 	if pull.Accounts, err = pullAccounts(ctx, tx, userID, req.LastSyncedAt); err != nil {
@@ -118,6 +125,9 @@ func (r *Repository) ProcessSync(ctx context.Context, userID uuid.UUID, req Sync
 	if pull.ReconciliationCheckpoints, err = pullReconciliationCheckpoints(ctx, tx, userID, req.LastSyncedAt); err != nil {
 		return nil, err
 	}
+	if pull.MonthlyClosings, err = pullMonthlyClosings(ctx, tx, userID, req.LastSyncedAt); err != nil {
+		return nil, err
+	}
 
 	stats.PulledTotal = len(pull.Accounts) +
 		len(pull.ExchangeRates) +
@@ -126,7 +136,8 @@ func (r *Repository) ProcessSync(ctx context.Context, userID uuid.UUID, req Sync
 		len(pull.Transactions) +
 		len(pull.DebtProfiles) +
 		len(pull.RecurringTemplates) +
-		len(pull.ReconciliationCheckpoints)
+		len(pull.ReconciliationCheckpoints) +
+		len(pull.MonthlyClosings)
 
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("commit sync tx: %w", err)
@@ -666,6 +677,89 @@ func pullReconciliationCheckpoints(ctx context.Context, tx pgx.Tx, userID uuid.U
 			&it.Difference, &it.AdjustmentTransactionID, &it.Note,
 			&it.CreatedAt, &it.UpdatedAt, &it.DeletedAt, &it.ServerUpdatedAt); err != nil {
 			return nil, fmt.Errorf("scan reconciliation_checkpoint: %w", err)
+		}
+		out = append(out, it)
+	}
+	return out, rows.Err()
+}
+
+func pushMonthlyClosings(ctx context.Context, tx pgx.Tx, userID uuid.UUID, serverTime time.Time, items []MonthlyClosing) (int, int, error) {
+	accepted, ignored := 0, 0
+	for _, it := range items {
+		itemsJSON := it.ItemsJSON
+		if len(itemsJSON) == 0 {
+			itemsJSON = []byte("[]")
+		}
+		tag, err := tx.Exec(ctx, `
+			INSERT INTO monthly_closings (
+				id, user_id, year, month, base_currency,
+				total_saved_from_budget, total_rolled_over, total_drawn_from_savings, net_result,
+				items_json, savings_transaction_id, note, closed_at,
+				created_at, updated_at, deleted_at, server_updated_at
+			) VALUES (
+				$1, $2, $3, $4, $5,
+				$6::numeric(24,8), $7::numeric(24,8), $8::numeric(24,8), $9::numeric(24,8),
+				$10::jsonb, $11, $12, $13,
+				$14, $15, $16, $17
+			)
+			ON CONFLICT (id) DO UPDATE SET
+				year = EXCLUDED.year,
+				month = EXCLUDED.month,
+				base_currency = EXCLUDED.base_currency,
+				total_saved_from_budget = EXCLUDED.total_saved_from_budget,
+				total_rolled_over = EXCLUDED.total_rolled_over,
+				total_drawn_from_savings = EXCLUDED.total_drawn_from_savings,
+				net_result = EXCLUDED.net_result,
+				items_json = EXCLUDED.items_json,
+				savings_transaction_id = EXCLUDED.savings_transaction_id,
+				note = EXCLUDED.note,
+				closed_at = EXCLUDED.closed_at,
+				updated_at = EXCLUDED.updated_at,
+				deleted_at = EXCLUDED.deleted_at,
+				server_updated_at = EXCLUDED.server_updated_at
+			WHERE monthly_closings.user_id = EXCLUDED.user_id
+			  AND EXCLUDED.updated_at >= monthly_closings.updated_at
+		`, it.ID, userID, it.Year, it.Month, defaultNumeric(it.BaseCurrency, "USD"),
+			defaultNumeric(it.TotalSavedFromBudget, "0"),
+			defaultNumeric(it.TotalRolledOver, "0"),
+			defaultNumeric(it.TotalDrawnFromSavings, "0"),
+			defaultNumeric(it.NetResult, "0"),
+			string(itemsJSON), it.SavingsTransactionID, it.Note, defaultTime(it.ClosedAt, serverTime),
+			defaultTime(it.CreatedAt, serverTime), defaultTime(it.UpdatedAt, serverTime), it.DeletedAt, serverTime)
+		if err != nil {
+			return 0, 0, fmt.Errorf("upsert monthly_closing %s: %w", it.ID, err)
+		}
+		if tag.RowsAffected() > 0 {
+			accepted++
+		} else {
+			ignored++
+		}
+	}
+	return accepted, ignored, nil
+}
+
+func pullMonthlyClosings(ctx context.Context, tx pgx.Tx, userID uuid.UUID, since *time.Time) ([]MonthlyClosing, error) {
+	rows, err := querySince(ctx, tx, `
+		SELECT id, user_id, year, month, base_currency,
+		       total_saved_from_budget::text, total_rolled_over::text, total_drawn_from_savings::text, net_result::text,
+		       items_json, savings_transaction_id, note, closed_at,
+		       created_at, updated_at, deleted_at, server_updated_at
+		FROM monthly_closings`, userID, since)
+	if err != nil {
+		return nil, fmt.Errorf("pull monthly_closings: %w", err)
+	}
+	defer rows.Close()
+
+	out := []MonthlyClosing{}
+	for rows.Next() {
+		var it MonthlyClosing
+		if err := rows.Scan(
+			&it.ID, &it.UserID, &it.Year, &it.Month, &it.BaseCurrency,
+			&it.TotalSavedFromBudget, &it.TotalRolledOver, &it.TotalDrawnFromSavings, &it.NetResult,
+			&it.ItemsJSON, &it.SavingsTransactionID, &it.Note, &it.ClosedAt,
+			&it.CreatedAt, &it.UpdatedAt, &it.DeletedAt, &it.ServerUpdatedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scan monthly_closing: %w", err)
 		}
 		out = append(out, it)
 	}
