@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/adhes14/personal-finance-backend/internal/admin"
+	"github.com/adhes14/personal-finance-backend/internal/ai"
 	"github.com/adhes14/personal-finance-backend/internal/auth"
 	"github.com/adhes14/personal-finance-backend/internal/config"
 	"github.com/adhes14/personal-finance-backend/internal/db"
@@ -45,6 +46,17 @@ func main() {
 		mailer = auth.NewSMTPMailer(cfg.SMTPHost, cfg.SMTPPort, cfg.SMTPUser, cfg.SMTPPass, cfg.SMTPFrom)
 	}
 
+	aiConfigured := cfg.IsAIConfigured()
+	var aiParser ai.Parser
+	if aiConfigured {
+		aiParser = ai.NewGeminiClient(cfg.GeminiAPIKey, cfg.GeminiModel)
+		slog.Info("gemini ai enabled", "model", cfg.GeminiModel, "per_minute", cfg.AIRateLimitPerMinute, "per_day", cfg.AIRateLimitPerDay)
+	} else {
+		slog.Info("gemini ai disabled (GEMINI_API_KEY not set)")
+	}
+	aiLimiter := ai.NewRateLimiter(cfg.AIRateLimitPerMinute, cfg.AIRateLimitPerDay)
+	aiHandler := ai.NewHandler(aiParser, aiLimiter)
+
 	tokens := auth.NewTokenManager(cfg.JWTSecret, cfg.AccessTokenTTL)
 	authRepo := auth.NewRepository(pool)
 	authHandler := auth.NewHandler(
@@ -57,14 +69,25 @@ func main() {
 		cfg.CookieSameSite,
 		cfg.AppPublicURL,
 	)
+	authHandler.SetAIConfigured(aiConfigured)
 
 	syncRepo := syncengine.NewRepository(pool)
 	syncHandler := syncengine.NewHandler(syncRepo, authRepo)
 
 	adminRepo := admin.NewRepository(pool)
 	adminHandler := admin.NewHandler(adminRepo, mailer, cfg.AppPublicURL)
+	adminHandler.SetAIConfigured(aiConfigured)
 
-	router := server.NewRouter(cfg, pool, authHandler, syncHandler, tokens, authRepo, adminHandler)
+	router := server.NewRouterWithOptions(
+		cfg,
+		pool,
+		authHandler,
+		syncHandler,
+		tokens,
+		authRepo,
+		adminHandler,
+		server.RouterOptions{AIHandler: aiHandler},
+	)
 
 	srv := &http.Server{
 		Addr:              ":" + cfg.Port,

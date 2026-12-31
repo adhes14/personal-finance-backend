@@ -40,6 +40,7 @@ type User struct {
 	Role               string     `json:"role"`
 	IsActive           bool       `json:"is_active"`
 	MustChangePassword bool       `json:"must_change_password"`
+	AIEnabled          bool       `json:"ai_enabled"`
 	LastLoginAt        *time.Time `json:"last_login_at"`
 	LastSeenAt         *time.Time `json:"last_seen_at"`
 	CreatedAt          time.Time  `json:"created_at"`
@@ -51,6 +52,7 @@ type AuthState struct {
 	Role               string
 	IsActive           bool
 	MustChangePassword bool
+	AIEnabled          bool
 }
 
 type AccessRequest struct {
@@ -68,7 +70,7 @@ type AccessRequest struct {
 	UpdatedAt       time.Time  `json:"updated_at"`
 }
 
-const userSelectCols = `id, email, full_name, password_hash, base_currency, role, is_active, must_change_password, last_login_at, last_seen_at, created_at, updated_at`
+const userSelectCols = `id, email, full_name, password_hash, base_currency, role, is_active, must_change_password, ai_enabled, last_login_at, last_seen_at, created_at, updated_at`
 
 func scanUser(row pgx.Row) (*User, error) {
 	var u User
@@ -81,6 +83,7 @@ func scanUser(row pgx.Row) (*User, error) {
 		&u.Role,
 		&u.IsActive,
 		&u.MustChangePassword,
+		&u.AIEnabled,
 		&u.LastLoginAt,
 		&u.LastSeenAt,
 		&u.CreatedAt,
@@ -174,10 +177,10 @@ func (r *Repository) CreateAccessRequest(ctx context.Context, email, fullName, b
 func (r *Repository) GetUserAuthState(ctx context.Context, userID uuid.UUID) (*AuthState, error) {
 	var s AuthState
 	err := r.pool.QueryRow(ctx, `
-		SELECT id, role, is_active, must_change_password
+		SELECT id, role, is_active, must_change_password, ai_enabled
 		FROM users
 		WHERE id = $1
-	`, userID).Scan(&s.ID, &s.Role, &s.IsActive, &s.MustChangePassword)
+	`, userID).Scan(&s.ID, &s.Role, &s.IsActive, &s.MustChangePassword, &s.AIEnabled)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNotFound

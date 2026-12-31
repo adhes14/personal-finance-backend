@@ -105,3 +105,21 @@ func RequireAdmin() func(http.Handler) http.Handler {
 		})
 	}
 }
+
+// RequireAIEnabled allows only users with ai_enabled set to true.
+func RequireAIEnabled() func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			state, ok := AuthStateFromContext(r.Context())
+			if !ok {
+				httpx.WriteError(w, r, http.StatusUnauthorized, "unauthorized", errors.New("missing auth state in context"))
+				return
+			}
+			if !state.AIEnabled {
+				httpx.WriteError(w, r, http.StatusForbidden, "AI features are not enabled for this account", errors.New("user lacks ai_enabled permission"))
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}

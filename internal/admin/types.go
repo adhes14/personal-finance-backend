@@ -13,6 +13,7 @@ type DashboardKPIs struct {
 	ActiveUsers           int64 `json:"active_users"`
 	InactiveUsers         int64 `json:"inactive_users"`
 	AdminUsers            int64 `json:"admin_users"`
+	AIEnabledUsers        int64 `json:"ai_enabled_users"`
 	PendingPasswordChange int64 `json:"pending_password_change"`
 	PendingAccessRequests int64 `json:"pending_access_requests"`
 	ActiveLast7Days       int64 `json:"active_last_7_days"`
@@ -30,6 +31,7 @@ type DashboardData struct {
 	MonthlyGrowth  []MonthlyGrowthPoint `json:"monthly_growth"`
 	RecentActivity []auth.User          `json:"recent_activity"`
 	SMTPConfigured bool                 `json:"smtp_configured"`
+	AIConfigured   bool                 `json:"ai_configured"`
 }
 
 type AccessRequestListItem struct {
@@ -64,9 +66,10 @@ type CreateUserParams struct {
 }
 
 type UpdateUserParams struct {
-	FullName *string
-	Role     *string
-	IsActive *bool
+	FullName  *string
+	Role      *string
+	IsActive  *bool
+	AIEnabled *bool
 }
 
 type TemporaryPasswordResult struct {

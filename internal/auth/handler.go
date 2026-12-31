@@ -25,6 +25,12 @@ type Handler struct {
 	cookieSecure          bool
 	cookieSameSite        http.SameSite
 	appPublicURL          string
+	aiConfigured          bool
+}
+
+// SetAIConfigured records whether the server has an AI provider API key configured.
+func (h *Handler) SetAIConfigured(configured bool) {
+	h.aiConfigured = configured
 }
 
 func NewHandler(
@@ -83,6 +89,7 @@ type authResponse struct {
 	AccessToken  string `json:"access_token"`
 	RefreshToken string `json:"refresh_token,omitempty"`
 	User         *User  `json:"user"`
+	AIConfigured bool   `json:"ai_configured"`
 }
 
 func (h *Handler) Register(w http.ResponseWriter, r *http.Request) {
@@ -292,7 +299,10 @@ func (h *Handler) Me(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	httpx.WriteJSON(w, http.StatusOK, map[string]*User{"user": user})
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+		"user":          user,
+		"ai_configured": h.aiConfigured,
+	})
 }
 
 func (h *Handler) UpdateMe(w http.ResponseWriter, r *http.Request) {
@@ -505,6 +515,7 @@ func (h *Handler) issueSessionResponse(w http.ResponseWriter, r *http.Request, s
 		AccessToken:  accessToken,
 		RefreshToken: rawRefresh,
 		User:         user,
+		AIConfigured: h.aiConfigured,
 	})
 }
 

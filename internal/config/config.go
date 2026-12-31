@@ -26,8 +26,17 @@ type Config struct {
 	SMTPUser              string
 	SMTPPass              string
 	SMTPFrom              string
+	GeminiAPIKey          string
+	GeminiModel           string
+	AIRateLimitPerMinute  int
+	AIRateLimitPerDay     int
 	EnablePprof           bool
 	PprofAddr             string
+}
+
+// IsAIConfigured reports whether a Gemini API key is configured on the server.
+func (c Config) IsAIConfigured() bool {
+	return strings.TrimSpace(c.GeminiAPIKey) != ""
 }
 
 // Load reads configuration from the environment with safe local defaults.
@@ -85,6 +94,10 @@ func Load() Config {
 		SMTPUser:              os.Getenv("SMTP_USER"),
 		SMTPPass:              os.Getenv("SMTP_PASS"),
 		SMTPFrom:              getEnv("SMTP_FROM", "noreply@personal-finance.local"),
+		GeminiAPIKey:          strings.TrimSpace(os.Getenv("GEMINI_API_KEY")),
+		GeminiModel:           getEnv("GEMINI_MODEL", "gemini-3.8-flash"),
+		AIRateLimitPerMinute:  getEnvInt("AI_RATE_LIMIT_PER_MINUTE", 10),
+		AIRateLimitPerDay:     getEnvInt("AI_RATE_LIMIT_PER_DAY", 50),
 		EnablePprof:           getEnvBool("ENABLE_PPROF", false),
 		PprofAddr:             getEnv("PPROF_ADDR", "127.0.0.1:6060"),
 	}
