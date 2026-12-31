@@ -22,7 +22,7 @@ var (
 	ErrCannotModifySelf    = errors.New("cannot perform this action on your own account")
 )
 
-const userSelectCols = `id, email, full_name, password_hash, base_currency, role, is_active, must_change_password, last_login_at, last_seen_at, created_at, updated_at`
+const userSelectCols = `id, email, full_name, password_hash, base_currency, role, is_active, must_change_password, ai_enabled, last_login_at, last_seen_at, created_at, updated_at`
 
 type Repository struct {
 	pool *pgxpool.Pool
@@ -43,6 +43,7 @@ func scanUser(row pgx.Row) (*auth.User, error) {
 		&u.Role,
 		&u.IsActive,
 		&u.MustChangePassword,
+		&u.AIEnabled,
 		&u.LastLoginAt,
 		&u.LastSeenAt,
 		&u.CreatedAt,
@@ -62,6 +63,7 @@ func (r *Repository) GetDashboard(ctx context.Context) (*DashboardData, error) {
 			COUNT(*) FILTER (WHERE is_active = TRUE) AS active_users,
 			COUNT(*) FILTER (WHERE is_active = FALSE) AS inactive_users,
 			COUNT(*) FILTER (WHERE role = 'admin') AS admin_users,
+			COUNT(*) FILTER (WHERE ai_enabled = TRUE) AS ai_enabled_users,
 			COUNT(*) FILTER (WHERE must_change_password = TRUE AND is_active = TRUE) AS pending_password_change,
 			(SELECT COUNT(*) FROM access_requests WHERE status = 'pending') AS pending_access_requests,
 			COUNT(*) FILTER (WHERE COALESCE(last_seen_at, last_login_at) >= NOW() - INTERVAL '7 days') AS active_last_7_days,
@@ -72,6 +74,7 @@ func (r *Repository) GetDashboard(ctx context.Context) (*DashboardData, error) {
 		&kpis.ActiveUsers,
 		&kpis.InactiveUsers,
 		&kpis.AdminUsers,
+		&kpis.AIEnabledUsers,
 		&kpis.PendingPasswordChange,
 		&kpis.PendingAccessRequests,
 		&kpis.ActiveLast7Days,
@@ -414,6 +417,10 @@ func (r *Repository) UpdateUser(ctx context.Context, targetID uuid.UUID, p Updat
 	if p.IsActive != nil {
 		args = append(args, *p.IsActive)
 		setClauses = append(setClauses, fmt.Sprintf("is_active = $%d", len(args)))
+	}
+	if p.AIEnabled != nil {
+		args = append(args, *p.AIEnabled)
+		setClauses = append(setClauses, fmt.Sprintf("ai_enabled = $%d", len(args)))
 	}
 
 	if len(setClauses) == 0 {

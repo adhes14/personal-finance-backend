@@ -11,11 +11,17 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/adhes14/personal-finance-backend/internal/admin"
+	"github.com/adhes14/personal-finance-backend/internal/ai"
 	"github.com/adhes14/personal-finance-backend/internal/auth"
 	"github.com/adhes14/personal-finance-backend/internal/config"
 	"github.com/adhes14/personal-finance-backend/internal/httpx"
 	syncengine "github.com/adhes14/personal-finance-backend/internal/sync"
 )
+
+// RouterOptions holds optional feature handlers mounted by NewRouter.
+type RouterOptions struct {
+	AIHandler *ai.Handler
+}
 
 // NewRouter builds the HTTP router for the Personal Finance API.
 func NewRouter(
@@ -26,6 +32,24 @@ func NewRouter(
 	tokens *auth.TokenManager,
 	authRepo *auth.Repository,
 	adminHandler ...*admin.Handler,
+) http.Handler {
+	var ah *admin.Handler
+	if len(adminHandler) > 0 {
+		ah = adminHandler[0]
+	}
+	return NewRouterWithOptions(cfg, pool, authHandler, syncHandler, tokens, authRepo, ah, RouterOptions{})
+}
+
+// NewRouterWithOptions builds the HTTP router including optional handlers such as AI endpoints.
+func NewRouterWithOptions(
+	cfg config.Config,
+	pool *pgxpool.Pool,
+	authHandler *auth.Handler,
+	syncHandler *syncengine.Handler,
+	tokens *auth.TokenManager,
+	authRepo *auth.Repository,
+	adminHandler *admin.Handler,
+	opts RouterOptions,
 ) http.Handler {
 	r := chi.NewRouter()
 
@@ -83,21 +107,29 @@ func NewRouter(
 			r.Post("/sync", syncHandler.Sync)
 		})
 
-		if len(adminHandler) > 0 && adminHandler[0] != nil {
-			ah := adminHandler[0]
+		if opts.AIHandler != nil {
+			r.Route("/ai", func(r chi.Router) {
+				r.Use(auth.RequireAuth(tokens, authRepo))
+				r.Use(auth.RequirePasswordChanged())
+				r.Use(auth.RequireAIEnabled())
+				r.Post("/parse-transaction", opts.AIHandler.ParseTransaction)
+			})
+		}
+
+		if adminHandler != nil {
 			r.Route("/admin", func(r chi.Router) {
 				r.Use(auth.RequireAuth(tokens, authRepo))
 				r.Use(auth.RequirePasswordChanged())
 				r.Use(auth.RequireAdmin())
 
-				r.Get("/dashboard", ah.GetDashboard)
-				r.Get("/access-requests", ah.ListAccessRequests)
-				r.Post("/access-requests/{id}/approve", ah.ApproveAccessRequest)
-				r.Post("/access-requests/{id}/reject", ah.RejectAccessRequest)
-				r.Get("/users", ah.ListUsers)
-				r.Post("/users", ah.CreateUser)
-				r.Patch("/users/{id}", ah.UpdateUser)
-				r.Post("/users/{id}/reset-password", ah.ResetUserPassword)
+				r.Get("/dashboard", adminHandler.GetDashboard)
+				r.Get("/access-requests", adminHandler.ListAccessRequests)
+				r.Post("/access-requests/{id}/approve", adminHandler.ApproveAccessRequest)
+				r.Post("/access-requests/{id}/reject", adminHandler.RejectAccessRequest)
+				r.Get("/users", adminHandler.ListUsers)
+				r.Post("/users", adminHandler.CreateUser)
+				r.Patch("/users/{id}", adminHandler.UpdateUser)
+				r.Post("/users/{id}/reset-password", adminHandler.ResetUserPassword)
 			})
 		}
 	})

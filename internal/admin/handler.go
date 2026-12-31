@@ -19,6 +19,12 @@ type Handler struct {
 	repo         *Repository
 	mailer       auth.Mailer
 	appPublicURL string
+	aiConfigured bool
+}
+
+// SetAIConfigured records whether the server has an AI provider API key configured.
+func (h *Handler) SetAIConfigured(configured bool) {
+	h.aiConfigured = configured
 }
 
 func NewHandler(repo *Repository, mailer auth.Mailer, appPublicURL string) *Handler {
@@ -47,9 +53,10 @@ type createUserBody struct {
 }
 
 type updateUserBody struct {
-	FullName *string `json:"full_name"`
-	Role     *string `json:"role"`
-	IsActive *bool   `json:"is_active"`
+	FullName  *string `json:"full_name"`
+	Role      *string `json:"role"`
+	IsActive  *bool   `json:"is_active"`
+	AIEnabled *bool   `json:"ai_enabled"`
 }
 
 type resetPasswordBody struct {
@@ -113,6 +120,7 @@ func (h *Handler) GetDashboard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	data.SMTPConfigured = h.mailer.IsSMTPConfigured()
+	data.AIConfigured = h.aiConfigured
 	httpx.WriteJSON(w, http.StatusOK, data)
 }
 
@@ -372,6 +380,9 @@ func (h *Handler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		params.IsActive = body.IsActive
+	}
+	if body.AIEnabled != nil {
+		params.AIEnabled = body.AIEnabled
 	}
 
 	user, err := h.repo.UpdateUser(r.Context(), targetID, params)
