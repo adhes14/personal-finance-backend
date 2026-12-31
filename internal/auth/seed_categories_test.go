@@ -71,6 +71,10 @@ func TestDefaultCategoryTaxonomies(t *testing.T) {
 			}
 			parentsByType[spec.Type][key] = true
 
+			if len(spec.Subcategories) == 0 {
+				t.Fatalf("[%s] parent category %q (%s) must have at least one subcategory", locale, spec.Name, spec.Type)
+			}
+
 			seenSubs := make(map[string]bool)
 			for _, sub := range spec.Subcategories {
 				subTrim := strings.TrimSpace(sub.Name)
