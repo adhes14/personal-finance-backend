@@ -210,21 +210,22 @@ func pushCategories(ctx context.Context, tx pgx.Tx, userID uuid.UUID, serverTime
 	for _, it := range items {
 		tag, err := tx.Exec(ctx, `
 			INSERT INTO categories (
-				id, user_id, parent_id, name, type, sort_order, is_archived,
+				id, user_id, parent_id, name, type, sort_order, is_archived, system_key,
 				created_at, updated_at, deleted_at, server_updated_at
-			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 			ON CONFLICT (id) DO UPDATE SET
 				parent_id = EXCLUDED.parent_id,
 				name = EXCLUDED.name,
 				type = EXCLUDED.type,
 				sort_order = EXCLUDED.sort_order,
 				is_archived = EXCLUDED.is_archived,
+				system_key = COALESCE(EXCLUDED.system_key, categories.system_key),
 				updated_at = EXCLUDED.updated_at,
 				deleted_at = EXCLUDED.deleted_at,
 				server_updated_at = EXCLUDED.server_updated_at
 			WHERE categories.user_id = EXCLUDED.user_id
 			  AND EXCLUDED.updated_at >= categories.updated_at
-		`, it.ID, userID, it.ParentID, it.Name, it.Type, it.SortOrder, it.IsArchived,
+		`, it.ID, userID, it.ParentID, it.Name, it.Type, it.SortOrder, it.IsArchived, it.SystemKey,
 			defaultTime(it.CreatedAt, serverTime), defaultTime(it.UpdatedAt, serverTime), it.DeletedAt, serverTime)
 		if err != nil {
 			return 0, 0, fmt.Errorf("upsert category %s: %w", it.ID, err)
@@ -520,7 +521,7 @@ func pullExchangeRates(ctx context.Context, tx pgx.Tx, userID uuid.UUID, since *
 
 func pullCategories(ctx context.Context, tx pgx.Tx, userID uuid.UUID, since *time.Time) ([]Category, error) {
 	rows, err := querySince(ctx, tx, `
-		SELECT id, user_id, parent_id, name, type, sort_order, is_archived,
+		SELECT id, user_id, parent_id, name, type, sort_order, is_archived, system_key,
 		       created_at, updated_at, deleted_at, server_updated_at
 		FROM categories`, userID, since)
 	if err != nil {
@@ -531,7 +532,7 @@ func pullCategories(ctx context.Context, tx pgx.Tx, userID uuid.UUID, since *tim
 	out := []Category{}
 	for rows.Next() {
 		var it Category
-		if err := rows.Scan(&it.ID, &it.UserID, &it.ParentID, &it.Name, &it.Type, &it.SortOrder, &it.IsArchived,
+		if err := rows.Scan(&it.ID, &it.UserID, &it.ParentID, &it.Name, &it.Type, &it.SortOrder, &it.IsArchived, &it.SystemKey,
 			&it.CreatedAt, &it.UpdatedAt, &it.DeletedAt, &it.ServerUpdatedAt); err != nil {
 			return nil, fmt.Errorf("scan category: %w", err)
 		}

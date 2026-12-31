@@ -169,7 +169,7 @@ func (r *Repository) ListAccessRequests(ctx context.Context, status string) ([]A
 
 	baseQuery := `
 		SELECT
-			ar.id, ar.email, ar.full_name, ar.base_currency, ar.note, ar.status,
+			ar.id, ar.email, ar.full_name, ar.base_currency, ar.locale, ar.note, ar.status,
 			ar.reviewed_by, reviewer.email, ar.reviewed_at, ar.rejection_reason, ar.created_user_id,
 			ar.created_at, ar.updated_at
 		FROM access_requests ar
@@ -190,7 +190,7 @@ func (r *Repository) ListAccessRequests(ctx context.Context, status string) ([]A
 	for rows.Next() {
 		var item AccessRequestListItem
 		if err := rows.Scan(
-			&item.ID, &item.Email, &item.FullName, &item.BaseCurrency, &item.Note, &item.Status,
+			&item.ID, &item.Email, &item.FullName, &item.BaseCurrency, &item.Locale, &item.Note, &item.Status,
 			&item.ReviewedBy, &item.ReviewedByEmail, &item.ReviewedAt, &item.RejectionReason, &item.CreatedUserID,
 			&item.CreatedAt, &item.UpdatedAt,
 		); err != nil {
@@ -219,12 +219,12 @@ func (r *Repository) ApproveAccessRequest(
 
 	var req AccessRequestListItem
 	err = tx.QueryRow(ctx, `
-		SELECT id, email, full_name, base_currency, note, status, created_at, updated_at
+		SELECT id, email, full_name, base_currency, locale, note, status, created_at, updated_at
 		FROM access_requests
 		WHERE id = $1
 		FOR UPDATE
 	`, requestID).Scan(
-		&req.ID, &req.Email, &req.FullName, &req.BaseCurrency, &req.Note, &req.Status, &req.CreatedAt, &req.UpdatedAt,
+		&req.ID, &req.Email, &req.FullName, &req.BaseCurrency, &req.Locale, &req.Note, &req.Status, &req.CreatedAt, &req.UpdatedAt,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -251,7 +251,7 @@ func (r *Repository) ApproveAccessRequest(
 		return nil, nil, fmt.Errorf("insert approved user: %w", err)
 	}
 
-	if err := auth.SeedDefaultCategories(ctx, tx, u.ID, u.CreatedAt.UTC()); err != nil {
+	if err := auth.SeedDefaultCategoriesForLocale(ctx, tx, u.ID, u.CreatedAt.UTC(), req.Locale); err != nil {
 		return nil, nil, err
 	}
 
@@ -295,9 +295,9 @@ func (r *Repository) RejectAccessRequest(
 		    rejection_reason = $3,
 		    updated_at = NOW()
 		WHERE id = $1 AND status = 'pending'
-		RETURNING id, email, full_name, base_currency, note, status, reviewed_by, reviewed_at, rejection_reason, created_user_id, created_at, updated_at
+		RETURNING id, email, full_name, base_currency, locale, note, status, reviewed_by, reviewed_at, rejection_reason, created_user_id, created_at, updated_at
 	`, requestID, reviewerID, reason).Scan(
-		&item.ID, &item.Email, &item.FullName, &item.BaseCurrency, &item.Note, &item.Status,
+		&item.ID, &item.Email, &item.FullName, &item.BaseCurrency, &item.Locale, &item.Note, &item.Status,
 		&item.ReviewedBy, &item.ReviewedAt, &item.RejectionReason, &item.CreatedUserID,
 		&item.CreatedAt, &item.UpdatedAt,
 	)
@@ -386,7 +386,7 @@ func (r *Repository) CreateUser(ctx context.Context, p CreateUserParams) (*auth.
 		return nil, fmt.Errorf("insert admin user: %w", err)
 	}
 
-	if err := auth.SeedDefaultCategories(ctx, tx, u.ID, u.CreatedAt.UTC()); err != nil {
+	if err := auth.SeedDefaultCategoriesForLocale(ctx, tx, u.ID, u.CreatedAt.UTC(), p.Locale); err != nil {
 		return nil, err
 	}
 
