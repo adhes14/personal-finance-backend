@@ -59,6 +59,7 @@ type accessRequestBody struct {
 	Email        string `json:"email"`
 	FullName     string `json:"full_name"`
 	BaseCurrency string `json:"base_currency"`
+	Locale       string `json:"locale"`
 	Note         string `json:"note"`
 }
 
@@ -136,7 +137,8 @@ func (h *Handler) RequestAccess(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	created, err := h.repo.CreateAccessRequest(r.Context(), email, fullName, baseCurrency, note)
+	locale := NormalizeLocale(req.Locale)
+	created, err := h.repo.CreateAccessRequest(r.Context(), email, fullName, baseCurrency, locale, note)
 	if err != nil {
 		if errors.Is(err, ErrEmailExists) {
 			httpx.WriteError(w, r, http.StatusConflict, "an account with this email already exists", err)

@@ -60,6 +60,7 @@ type AccessRequest struct {
 	Email           string     `json:"email"`
 	FullName        string     `json:"full_name"`
 	BaseCurrency    string     `json:"base_currency"`
+	Locale          string     `json:"locale"`
 	Note            string     `json:"note"`
 	Status          string     `json:"status"`
 	ReviewedBy      *uuid.UUID `json:"reviewed_by,omitempty"`
@@ -134,7 +135,7 @@ func (r *Repository) CreateUser(ctx context.Context, email, passwordHash, baseCu
 		return nil, fmt.Errorf("insert user: %w", err)
 	}
 
-	if err := seedDefaultCategories(ctx, tx, u.ID, u.CreatedAt.UTC()); err != nil {
+	if err := seedDefaultCategories(ctx, tx, u.ID, u.CreatedAt.UTC(), "en"); err != nil {
 		return nil, err
 	}
 
@@ -145,7 +146,7 @@ func (r *Repository) CreateUser(ctx context.Context, email, passwordHash, baseCu
 	return u, nil
 }
 
-func (r *Repository) CreateAccessRequest(ctx context.Context, email, fullName, baseCurrency, note string) (*AccessRequest, error) {
+func (r *Repository) CreateAccessRequest(ctx context.Context, email, fullName, baseCurrency, locale, note string) (*AccessRequest, error) {
 	var userExists bool
 	if err := r.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM users WHERE LOWER(email) = LOWER($1))`, email).Scan(&userExists); err != nil {
 		return nil, fmt.Errorf("check existing user email: %w", err)
@@ -154,13 +155,14 @@ func (r *Repository) CreateAccessRequest(ctx context.Context, email, fullName, b
 		return nil, ErrEmailExists
 	}
 
+	normalizedLocale := NormalizeLocale(locale)
 	var req AccessRequest
 	err := r.pool.QueryRow(ctx, `
-		INSERT INTO access_requests (id, email, full_name, base_currency, note, status, created_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, 'pending', NOW(), NOW())
-		RETURNING id, email, full_name, base_currency, note, status, reviewed_by, reviewed_at, rejection_reason, created_user_id, created_at, updated_at
-	`, uuid.New(), email, fullName, baseCurrency, note).Scan(
-		&req.ID, &req.Email, &req.FullName, &req.BaseCurrency, &req.Note, &req.Status,
+		INSERT INTO access_requests (id, email, full_name, base_currency, locale, note, status, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, 'pending', NOW(), NOW())
+		RETURNING id, email, full_name, base_currency, locale, note, status, reviewed_by, reviewed_at, rejection_reason, created_user_id, created_at, updated_at
+	`, uuid.New(), email, fullName, baseCurrency, normalizedLocale, note).Scan(
+		&req.ID, &req.Email, &req.FullName, &req.BaseCurrency, &req.Locale, &req.Note, &req.Status,
 		&req.ReviewedBy, &req.ReviewedAt, &req.RejectionReason, &req.CreatedUserID,
 		&req.CreatedAt, &req.UpdatedAt,
 	)

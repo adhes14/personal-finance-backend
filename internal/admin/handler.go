@@ -48,6 +48,7 @@ type createUserBody struct {
 	Email             string `json:"email"`
 	FullName          string `json:"full_name"`
 	BaseCurrency      string `json:"base_currency"`
+	Locale            string `json:"locale"`
 	Role              string `json:"role"`
 	TemporaryPassword string `json:"temporary_password"`
 }
@@ -312,6 +313,7 @@ func (h *Handler) CreateUser(w http.ResponseWriter, r *http.Request) {
 		Email:        email,
 		FullName:     fullName,
 		BaseCurrency: baseCurrency,
+		Locale:       auth.NormalizeLocale(body.Locale),
 		Role:         role,
 		PasswordHash: hash,
 		CreatedBy:    adminID,

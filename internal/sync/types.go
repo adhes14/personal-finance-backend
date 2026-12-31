@@ -83,6 +83,7 @@ type Category struct {
 	Type            string     `json:"type"`
 	SortOrder       int32      `json:"sort_order"`
 	IsArchived      bool       `json:"is_archived"`
+	SystemKey       *string    `json:"system_key"`
 	CreatedAt       time.Time  `json:"created_at"`
 	UpdatedAt       time.Time  `json:"updated_at"`
 	DeletedAt       *time.Time `json:"deleted_at"`

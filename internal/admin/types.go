@@ -39,6 +39,7 @@ type AccessRequestListItem struct {
 	Email           string     `json:"email"`
 	FullName        string     `json:"full_name"`
 	BaseCurrency    string     `json:"base_currency"`
+	Locale          string     `json:"locale"`
 	Note            string     `json:"note"`
 	Status          string     `json:"status"`
 	ReviewedBy      *uuid.UUID `json:"reviewed_by,omitempty"`
@@ -60,6 +61,7 @@ type CreateUserParams struct {
 	Email        string
 	FullName     string
 	BaseCurrency string
+	Locale       string
 	Role         string
 	PasswordHash string
 	CreatedBy    uuid.UUID
