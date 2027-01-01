@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
+	"mime"
 	"net/http"
 	"strconv"
 	"strings"
@@ -16,12 +18,12 @@ import (
 )
 
 const (
-	maxAIRequestBytes = 64 << 10 // 64 KiB
-	minTextRunes      = 2
-	maxTextRunes      = 500
-	maxNoteRunes      = 200
-	maxAccounts       = 100
-	maxCategories     = 250
+	maxAudioRequestBytes    = 6 << 20 // 6 MiB multipart request ceiling
+	maxAudioFileBytes       = 5 << 20 // 5 MiB raw audio ceiling (~2 min compressed)
+	maxTransactionsPerAudio = 20
+	maxNoteRunes            = 200
+	maxAccounts             = 100
+	maxCategories           = 250
 )
 
 // Handler exposes HTTP endpoints for AI-assisted financial workflows.
@@ -38,8 +40,8 @@ func NewHandler(parser Parser, limiter *RateLimiter) *Handler {
 	}
 }
 
-// ParseTransaction handles POST /api/v1/ai/parse-transaction.
-func (h *Handler) ParseTransaction(w http.ResponseWriter, r *http.Request) {
+// ParseAudio handles POST /api/v1/ai/parse-audio (multipart/form-data with "audio" and "metadata").
+func (h *Handler) ParseAudio(w http.ResponseWriter, r *http.Request) {
 	if h.parser == nil {
 		httpx.WriteError(w, r, http.StatusServiceUnavailable, "AI service is not configured on this server", ErrProviderUnavailable)
 		return
@@ -51,38 +53,82 @@ func (h *Handler) ParseTransaction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var req ParseTransactionRequest
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxAIRequestBytes)).Decode(&req); err != nil {
-		httpx.WriteError(w, r, http.StatusBadRequest, "invalid request body", err)
+	r.Body = http.MaxBytesReader(w, r.Body, maxAudioRequestBytes)
+	if err := r.ParseMultipartForm(maxAudioRequestBytes); err != nil {
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(err, &maxBytesErr) {
+			httpx.WriteError(w, r, http.StatusRequestEntityTooLarge, "audio recording is too large", err)
+			return
+		}
+		httpx.WriteError(w, r, http.StatusBadRequest, "invalid multipart form data", err)
+		return
+	}
+	if r.MultipartForm != nil {
+		defer r.MultipartForm.RemoveAll()
+	}
+
+	file, fileHeader, err := r.FormFile("audio")
+	if err != nil {
+		httpx.WriteError(w, r, http.StatusBadRequest, "audio file is required", err)
+		return
+	}
+	defer file.Close()
+
+	audioBytes, err := io.ReadAll(io.LimitReader(file, maxAudioFileBytes+1))
+	if err != nil {
+		httpx.WriteError(w, r, http.StatusBadRequest, "failed to read audio file", err)
+		return
+	}
+	if len(audioBytes) == 0 {
+		httpx.WriteError(w, r, http.StatusBadRequest, "audio file is empty", errors.New("empty audio"))
+		return
+	}
+	if len(audioBytes) > maxAudioFileBytes {
+		httpx.WriteError(w, r, http.StatusRequestEntityTooLarge, "audio recording exceeds 5 MB limit", errors.New("audio too large"))
 		return
 	}
 
-	req.Text = strings.TrimSpace(req.Text)
-	textLen := utf8.RuneCountInString(req.Text)
-	if textLen < minTextRunes || textLen > maxTextRunes {
-		httpx.WriteError(w, r, http.StatusBadRequest, "text must be between 2 and 500 characters", errors.New("invalid text length"))
+	rawMime := ""
+	if fileHeader != nil {
+		rawMime = fileHeader.Header.Get("Content-Type")
+	}
+	audioMime, ok := normalizeAudioMimeType(rawMime, audioBytes)
+	if !ok {
+		httpx.WriteError(w, r, http.StatusBadRequest, "unsupported audio format", fmt.Errorf("unsupported audio mime: %q", rawMime))
 		return
 	}
 
-	req.Today = strings.TrimSpace(req.Today)
-	if req.Today == "" {
-		req.Today = time.Now().UTC().Format("2006-01-02")
-	} else if _, err := time.Parse("2006-01-02", req.Today); err != nil {
+	rawMetadata := strings.TrimSpace(r.FormValue("metadata"))
+	if rawMetadata == "" {
+		httpx.WriteError(w, r, http.StatusBadRequest, "metadata field is required", errors.New("missing metadata"))
+		return
+	}
+
+	var metadata ParseAudioMetadata
+	if err := json.Unmarshal([]byte(rawMetadata), &metadata); err != nil {
+		httpx.WriteError(w, r, http.StatusBadRequest, "invalid metadata JSON", err)
+		return
+	}
+
+	metadata.Today = strings.TrimSpace(metadata.Today)
+	if metadata.Today == "" {
+		metadata.Today = time.Now().UTC().Format("2006-01-02")
+	} else if _, err := time.Parse("2006-01-02", metadata.Today); err != nil {
 		httpx.WriteError(w, r, http.StatusBadRequest, "today must be in YYYY-MM-DD format", err)
 		return
 	}
 
-	if len(req.Accounts) > maxAccounts {
+	if len(metadata.Accounts) > maxAccounts {
 		httpx.WriteError(w, r, http.StatusBadRequest, "too many accounts provided", errors.New("accounts limit exceeded"))
 		return
 	}
-	if len(req.Categories) > maxCategories {
+	if len(metadata.Categories) > maxCategories {
 		httpx.WriteError(w, r, http.StatusBadRequest, "too many categories provided", errors.New("categories limit exceeded"))
 		return
 	}
 
-	req.Locale = strings.TrimSpace(req.Locale)
-	req.BaseCurrency = strings.ToUpper(strings.TrimSpace(req.BaseCurrency))
+	metadata.Locale = strings.TrimSpace(metadata.Locale)
+	metadata.BaseCurrency = strings.ToUpper(strings.TrimSpace(metadata.BaseCurrency))
 
 	remainingToday := 0
 	if h.limiter != nil {
@@ -103,30 +149,82 @@ func (h *Handler) ParseTransaction(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	parsed, err := h.parser.ParseTransaction(r.Context(), req)
+	parsed, err := h.parser.ParseAudioTransactions(r.Context(), ParseAudioRequest{
+		AudioBytes:    audioBytes,
+		AudioMimeType: audioMime,
+		Metadata:      metadata,
+	})
 	if err != nil {
 		if errors.Is(err, ErrProviderUnavailable) {
 			httpx.WriteError(w, r, http.StatusBadGateway, "AI service is temporarily unavailable", err)
 			return
 		}
-		httpx.WriteError(w, r, http.StatusBadGateway, "could not interpret transaction text", err)
+		httpx.WriteError(w, r, http.StatusBadGateway, "could not interpret audio recording", err)
 		return
 	}
 
-	resp := sanitizeParsedTransaction(req, parsed)
-	resp.RemainingToday = remainingToday
-	httpx.WriteJSON(w, http.StatusOK, resp)
+	rawItems := parsed.Transactions
+	if len(rawItems) > maxTransactionsPerAudio {
+		rawItems = rawItems[:maxTransactionsPerAudio]
+	}
+
+	sanitized := make([]SanitizedTransaction, 0, len(rawItems))
+	for i := range rawItems {
+		sanitized = append(sanitized, sanitizeParsedTransaction(metadata, &rawItems[i]))
+	}
+
+	httpx.WriteJSON(w, http.StatusOK, ParseAudioResponse{
+		Transactions:   sanitized,
+		RemainingToday: remainingToday,
+	})
 }
 
-func sanitizeParsedTransaction(req ParseTransactionRequest, parsed *ParsedTransaction) ParseTransactionResponse {
-	accountMap := make(map[string]AccountContext, len(req.Accounts))
-	for _, acc := range req.Accounts {
+func normalizeAudioMimeType(raw string, content []byte) (string, bool) {
+	candidates := make([]string, 0, 2)
+	if trimmed := strings.TrimSpace(raw); trimmed != "" {
+		if mediaType, _, err := mime.ParseMediaType(trimmed); err == nil {
+			candidates = append(candidates, strings.ToLower(strings.TrimSpace(mediaType)))
+		} else {
+			base := strings.ToLower(strings.TrimSpace(strings.Split(trimmed, ";")[0]))
+			candidates = append(candidates, base)
+		}
+	}
+	if len(content) > 0 {
+		detected := strings.ToLower(strings.TrimSpace(strings.Split(http.DetectContentType(content), ";")[0]))
+		candidates = append(candidates, detected)
+	}
+
+	for _, c := range candidates {
+		switch c {
+		case "audio/webm", "video/webm":
+			return "audio/webm", true
+		case "audio/mp4", "audio/m4a", "audio/x-m4a", "video/mp4":
+			return "audio/mp4", true
+		case "audio/ogg":
+			return "audio/ogg", true
+		case "audio/mpeg", "audio/mp3":
+			return "audio/mpeg", true
+		case "audio/wav", "audio/x-wav", "audio/wave":
+			return "audio/wav", true
+		case "audio/aac":
+			return "audio/aac", true
+		case "audio/flac":
+			return "audio/flac", true
+		}
+	}
+
+	return "", false
+}
+
+func sanitizeParsedTransaction(metadata ParseAudioMetadata, parsed *ParsedTransaction) SanitizedTransaction {
+	accountMap := make(map[string]AccountContext, len(metadata.Accounts))
+	for _, acc := range metadata.Accounts {
 		if acc.ID != "" {
 			accountMap[acc.ID] = acc
 		}
 	}
-	categoryMap := make(map[string]CategoryContext, len(req.Categories))
-	for _, cat := range req.Categories {
+	categoryMap := make(map[string]CategoryContext, len(metadata.Categories))
+	for _, cat := range metadata.Categories {
 		if cat.ID != "" {
 			categoryMap[cat.ID] = cat
 		}
@@ -228,7 +326,7 @@ func sanitizeParsedTransaction(req ParseTransactionRequest, parsed *ParsedTransa
 		addWarning(WarningMissingCategory)
 	}
 
-	return ParseTransactionResponse{
+	return SanitizedTransaction{
 		Type:            txType,
 		Amount:          amount,
 		ToAmount:        toAmount,

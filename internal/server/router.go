@@ -112,7 +112,7 @@ func NewRouterWithOptions(
 				r.Use(auth.RequireAuth(tokens, authRepo))
 				r.Use(auth.RequirePasswordChanged())
 				r.Use(auth.RequireAIEnabled())
-				r.Post("/parse-transaction", opts.AIHandler.ParseTransaction)
+				r.Post("/parse-audio", opts.AIHandler.ParseAudio)
 			})
 		}
 

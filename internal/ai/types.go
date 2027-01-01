@@ -17,9 +17,8 @@ type CategoryContext struct {
 	Type       string `json:"type"` // income | expense | savings | investment | debt
 }
 
-// ParseTransactionRequest is the HTTP body accepted by POST /api/v1/ai/parse-transaction.
-type ParseTransactionRequest struct {
-	Text         string            `json:"text"`
+// ParseAudioMetadata carries non-sensitive user context sent alongside audio in POST /api/v1/ai/parse-audio.
+type ParseAudioMetadata struct {
 	Today        string            `json:"today"`         // YYYY-MM-DD in the user's local timezone
 	Locale       string            `json:"locale"`        // e.g. es-419, en, it
 	BaseCurrency string            `json:"base_currency"` // e.g. BOB, USD
@@ -27,7 +26,14 @@ type ParseTransactionRequest struct {
 	Categories   []CategoryContext `json:"categories"`
 }
 
-// ParsedTransaction is the structured output returned by the AI parser before server sanitization.
+// ParseAudioRequest holds the raw audio payload and metadata passed to the AI parser.
+type ParseAudioRequest struct {
+	AudioBytes    []byte
+	AudioMimeType string
+	Metadata      ParseAudioMetadata
+}
+
+// ParsedTransaction is a single structured transaction returned by the AI parser before server sanitization.
 type ParsedTransaction struct {
 	Type            string   `json:"type"`
 	Amount          *string  `json:"amount,omitempty"`
@@ -40,8 +46,13 @@ type ParsedTransaction struct {
 	Warnings        []string `json:"warnings,omitempty"`
 }
 
-// ParseTransactionResponse is the sanitized HTTP response returned to the client.
-type ParseTransactionResponse struct {
+// ParsedTransactionsResult is the structured multi-transaction payload returned by the AI parser.
+type ParsedTransactionsResult struct {
+	Transactions []ParsedTransaction `json:"transactions"`
+}
+
+// SanitizedTransaction is a single server-validated transaction draft returned to the client.
+type SanitizedTransaction struct {
 	Type            string   `json:"type"`
 	Amount          *string  `json:"amount,omitempty"`
 	ToAmount        *string  `json:"to_amount,omitempty"`
@@ -51,7 +62,12 @@ type ParseTransactionResponse struct {
 	TransactionDate *string  `json:"transaction_date,omitempty"`
 	Note            string   `json:"note"`
 	Warnings        []string `json:"warnings,omitempty"`
-	RemainingToday  int      `json:"remaining_today"`
+}
+
+// ParseAudioResponse is the sanitized HTTP response returned by POST /api/v1/ai/parse-audio.
+type ParseAudioResponse struct {
+	Transactions   []SanitizedTransaction `json:"transactions"`
+	RemainingToday int                    `json:"remaining_today"`
 }
 
 const (

@@ -95,7 +95,7 @@ func Load() Config {
 		SMTPPass:              os.Getenv("SMTP_PASS"),
 		SMTPFrom:              getEnv("SMTP_FROM", "noreply@personal-finance.local"),
 		GeminiAPIKey:          strings.TrimSpace(os.Getenv("GEMINI_API_KEY")),
-		GeminiModel:           getEnv("GEMINI_MODEL", "gemini-3.8-flash"),
+		GeminiModel:           getEnv("GEMINI_MODEL", "gemini-3.5-flash-lite"),
 		AIRateLimitPerMinute:  getEnvInt("AI_RATE_LIMIT_PER_MINUTE", 10),
 		AIRateLimitPerDay:     getEnvInt("AI_RATE_LIMIT_PER_DAY", 50),
 		EnablePprof:           getEnvBool("ENABLE_PPROF", false),

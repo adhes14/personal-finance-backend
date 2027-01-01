@@ -3,6 +3,7 @@ package ai
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,9 +15,9 @@ import (
 )
 
 const (
-	DefaultGeminiModel   = "gemini-3.8-flash"
+	DefaultGeminiModel   = "gemini-3.5-flash-lite"
 	defaultGeminiBaseURL = "https://generativelanguage.googleapis.com/v1beta"
-	maxGeminiRespBytes   = 256 << 10 // 256 KiB
+	maxGeminiRespBytes   = 512 << 10 // 512 KiB
 )
 
 var (
@@ -24,9 +25,9 @@ var (
 	ErrInvalidAIOutput     = errors.New("invalid ai output")
 )
 
-// Parser extracts a structured transaction draft from a natural-language prompt.
+// Parser extracts structured transaction drafts from an audio recording and user context.
 type Parser interface {
-	ParseTransaction(ctx context.Context, req ParseTransactionRequest) (*ParsedTransaction, error)
+	ParseAudioTransactions(ctx context.Context, req ParseAudioRequest) (*ParsedTransactionsResult, error)
 }
 
 // GeminiClient calls the Google Gemini generateContent REST API using net/http.
@@ -37,7 +38,7 @@ type GeminiClient struct {
 	httpClient *http.Client
 }
 
-// NewGeminiClient constructs a GeminiClient with safe defaults and a 15-second timeout.
+// NewGeminiClient constructs a GeminiClient with safe defaults and a 25-second timeout.
 func NewGeminiClient(apiKey, model string) *GeminiClient {
 	trimmedModel := strings.TrimSpace(model)
 	if trimmedModel == "" {
@@ -48,13 +49,19 @@ func NewGeminiClient(apiKey, model string) *GeminiClient {
 		model:   trimmedModel,
 		baseURL: defaultGeminiBaseURL,
 		httpClient: &http.Client{
-			Timeout: 15 * time.Second,
+			Timeout: 25 * time.Second,
 		},
 	}
 }
 
+type geminiInlineData struct {
+	MimeType string `json:"mimeType"`
+	Data     string `json:"data"`
+}
+
 type geminiPart struct {
-	Text string `json:"text"`
+	Text       string            `json:"text,omitempty"`
+	InlineData *geminiInlineData `json:"inlineData,omitempty"`
 }
 
 type geminiContent struct {
@@ -97,28 +104,32 @@ type geminiResponse struct {
 
 func buildSystemPrompt() string {
 	return `You are a structured transaction parser for a personal finance application.
-Given a user's short natural-language description (in Spanish, English, or Italian) and their active accounts and categories, extract ONE transaction as strict JSON matching the schema.
+Listen carefully to the user's audio recording (in Spanish, English, or Italian) and use the accompanying JSON context (active accounts, categories, today's date, locale, base currency) to extract ALL financial transactions mentioned as strict JSON matching the schema.
 
 Rules:
-1. Classify "type" as "expense", "income", or "transfer".
+1. Return an object with a "transactions" array containing every distinct transaction mentioned in the audio, in the order spoken (at most 20 transactions).
+   - If the user mentions multiple purchases, incomes, or transfers in one recording, create a separate item in "transactions" for each one.
+   - If the audio is silent, unintelligible, or mentions no financial transactions, return {"transactions": []}.
+2. For each transaction, classify "type" as "expense", "income", or "transfer".
    - Money spent/paid/bought -> "expense".
    - Money received/salary/refund/earned -> "income".
    - Moving money between the user's own accounts (e.g. bank to cash, bank to savings/investment, paying a debt account from bank) -> "transfer".
-2. Extract numeric "amount" as a plain decimal string using a dot for decimals (e.g. "45", "12.50"), with no currency symbol or thousands separators. Handle colloquial Latin American shorthand carefully when obvious (e.g. "bs", "usd", "$"). If no amount is clearly stated, return null.
-3. For dual-unit / cross-currency transfers where BOTH sent and received amounts are mentioned (e.g. "1000 bs to 100 usd"), put the sent amount in "amount" and the received amount in "to_amount". Otherwise set "to_amount" to null.
-4. Choose "account_id", "to_account_id", and "category_id" ONLY from the exact UUIDs provided in the input JSON. Never invent an ID.
+3. Extract numeric "amount" as a plain decimal string using a dot for decimals (e.g. "45", "12.50"), with no currency symbol or thousands separators. Handle colloquial Latin American shorthand carefully when obvious (e.g. "bs", "bolivianos", "usd", "dólares", "$"). If no amount is clearly stated, return null.
+4. For dual-unit / cross-currency transfers where BOTH sent and received amounts are mentioned (e.g. "1000 bs to 100 usd"), put the sent amount in "amount" and the received amount in "to_amount". Otherwise set "to_amount" to null.
+5. Choose "account_id", "to_account_id", and "category_id" ONLY from the exact UUIDs provided in the input JSON. Never invent an ID.
    - If the user mentions a currency (e.g. "USD", "BOB", "bs", "EUR") and an account matches that currency unit, prefer that account.
+   - If the user specifies an account once for a group of transactions (e.g. "con mi tarjeta gasté 20 en café y 50 en almuerzo"), apply that account to each transaction in that group.
    - For "expense" or "income", set "to_account_id" to null and pick the closest matching category of the same type (or null if uncertain).
    - For "transfer", set "account_id" to the source account and "to_account_id" to the destination account.
    - For "transfer" into a "savings", "investment", or "debt" destination account, pick a goal category of that matching type if clear (otherwise null).
    - For "transfer" between "bank" and "cash" accounts, always set "category_id" to null.
    - If an account is NOT mentioned or genuinely ambiguous, return null instead of guessing.
-5. Resolve relative dates ("ayer", "yesterday", "anteayer", "ieri", weekday names, etc.) using "today" (YYYY-MM-DD) from the input JSON. If no date is mentioned in the phrase, return null for "transaction_date".
-6. Set "note" to a concise, cleaned-up description in the user's language (no redundant account/date/amount words unless meaningful).
-7. Add "ambiguous_input" to "warnings" only if the phrase is too vague or contradictory to parse confidently.`
+6. Resolve relative dates ("ayer", "yesterday", "anteayer", "ieri", weekday names, etc.) using "today" (YYYY-MM-DD) from the input JSON. If no date is mentioned for a transaction, return null for "transaction_date".
+7. Set "note" to a concise, cleaned-up description in the user's language (no redundant account/date/amount words unless meaningful).
+8. Add "ambiguous_input" to "warnings" only if a transaction is too vague or contradictory to parse confidently.`
 }
 
-func buildResponseSchema() *geminiSchema {
+func buildTransactionItemSchema() *geminiSchema {
 	return &geminiSchema{
 		Type: "OBJECT",
 		Properties: map[string]geminiSchema{
@@ -169,15 +180,29 @@ func buildResponseSchema() *geminiSchema {
 	}
 }
 
-// ParseTransaction invokes Gemini generateContent and decodes the structured JSON response.
-func (c *GeminiClient) ParseTransaction(ctx context.Context, req ParseTransactionRequest) (*ParsedTransaction, error) {
+func buildResponseSchema() *geminiSchema {
+	return &geminiSchema{
+		Type: "OBJECT",
+		Properties: map[string]geminiSchema{
+			"transactions": {
+				Type:        "ARRAY",
+				Description: "List of all financial transactions extracted from the audio recording.",
+				Items:       buildTransactionItemSchema(),
+			},
+		},
+		Required: []string{"transactions"},
+	}
+}
+
+// ParseAudioTransactions invokes Gemini generateContent with native audio inlineData and decodes the structured JSON response.
+func (c *GeminiClient) ParseAudioTransactions(ctx context.Context, req ParseAudioRequest) (*ParsedTransactionsResult, error) {
 	if c == nil || c.apiKey == "" {
 		return nil, ErrProviderUnavailable
 	}
 
-	userPayload, err := json.Marshal(req)
+	metadataPayload, err := json.Marshal(req.Metadata)
 	if err != nil {
-		return nil, fmt.Errorf("marshal ai user payload: %w", err)
+		return nil, fmt.Errorf("marshal ai metadata payload: %w", err)
 	}
 
 	body := geminiRequest{
@@ -186,8 +211,18 @@ func (c *GeminiClient) ParseTransaction(ctx context.Context, req ParseTransactio
 		},
 		Contents: []geminiContent{
 			{
-				Role:  "user",
-				Parts: []geminiPart{{Text: string(userPayload)}},
+				Role: "user",
+				Parts: []geminiPart{
+					{
+						InlineData: &geminiInlineData{
+							MimeType: req.AudioMimeType,
+							Data:     base64.StdEncoding.EncodeToString(req.AudioBytes),
+						},
+					},
+					{
+						Text: string(metadataPayload),
+					},
+				},
 			},
 		},
 		GenerationConfig: geminiGenerationConfig{
@@ -243,9 +278,9 @@ func (c *GeminiClient) ParseTransaction(ctx context.Context, req ParseTransactio
 		return nil, fmt.Errorf("%w: empty gemini text part", ErrInvalidAIOutput)
 	}
 
-	var out ParsedTransaction
+	var out ParsedTransactionsResult
 	if err := json.Unmarshal([]byte(rawJSON), &out); err != nil {
-		return nil, fmt.Errorf("%w: decode transaction json: %v", ErrInvalidAIOutput, err)
+		return nil, fmt.Errorf("%w: decode transactions json: %v", ErrInvalidAIOutput, err)
 	}
 	return &out, nil
 }
