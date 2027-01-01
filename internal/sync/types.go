@@ -101,6 +101,7 @@ type AnnualPlan struct {
 	Month           int16      `json:"month"`
 	PlannedAmount   string     `json:"planned_amount"`
 	IsOverride      bool       `json:"is_override"`
+	FlowDirection   string     `json:"flow_direction"`
 	CreatedAt       time.Time  `json:"created_at"`
 	UpdatedAt       time.Time  `json:"updated_at"`
 	DeletedAt       *time.Time `json:"deleted_at"`
@@ -194,21 +195,32 @@ type ReconciliationCheckpoint struct {
 }
 
 type MonthlyClosing struct {
-	ID                    uuid.UUID       `json:"id"`
-	UserID                uuid.UUID       `json:"user_id"`
-	Year                  int16           `json:"year"`
-	Month                 int16           `json:"month"`
-	BaseCurrency          string          `json:"base_currency"`
-	TotalSavedFromBudget  string          `json:"total_saved_from_budget"`
-	TotalRolledOver       string          `json:"total_rolled_over"`
-	TotalDrawnFromSavings string          `json:"total_drawn_from_savings"`
-	NetResult             string          `json:"net_result"`
-	ItemsJSON             json.RawMessage `json:"items_json"`
-	SavingsTransactionID  *uuid.UUID      `json:"savings_transaction_id"`
-	Note                  string          `json:"note"`
-	ClosedAt              time.Time       `json:"closed_at"`
-	CreatedAt             time.Time       `json:"created_at"`
-	UpdatedAt             time.Time       `json:"updated_at"`
-	DeletedAt             *time.Time      `json:"deleted_at"`
-	ServerUpdatedAt       time.Time       `json:"server_updated_at"`
+	ID                     uuid.UUID       `json:"id"`
+	UserID                 uuid.UUID       `json:"user_id"`
+	Year                   int16           `json:"year"`
+	Month                  int16           `json:"month"`
+	BaseCurrency           string          `json:"base_currency"`
+	SchemaVersion          int16           `json:"schema_version"`
+	OpeningSavings         string          `json:"opening_savings"`
+	IncomeActual           string          `json:"income_actual"`
+	ExpenseActual          string          `json:"expense_actual"`
+	DebtInflowActual       string          `json:"debt_inflow_actual"`
+	DebtOutflowActual      string          `json:"debt_outflow_actual"`
+	InvestmentInflowActual string          `json:"investment_inflow_actual"`
+	InvestmentOutflowActual string         `json:"investment_outflow_actual"`
+	AdjustmentsActual      string          `json:"adjustments_actual"`
+	ClosingSavings         string          `json:"closing_savings"`
+	ReconciledAtClose      bool            `json:"reconciled_at_close"`
+	TotalSavedFromBudget   string          `json:"total_saved_from_budget"`
+	TotalRolledOver        string          `json:"total_rolled_over"`
+	TotalDrawnFromSavings  string          `json:"total_drawn_from_savings"`
+	NetResult              string          `json:"net_result"`
+	ItemsJSON              json.RawMessage `json:"items_json"`
+	SavingsTransactionID   *uuid.UUID      `json:"savings_transaction_id"`
+	Note                   string          `json:"note"`
+	ClosedAt               time.Time       `json:"closed_at"`
+	CreatedAt              time.Time       `json:"created_at"`
+	UpdatedAt              time.Time       `json:"updated_at"`
+	DeletedAt              *time.Time      `json:"deleted_at"`
+	ServerUpdatedAt        time.Time       `json:"server_updated_at"`
 }

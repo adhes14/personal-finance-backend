@@ -97,7 +97,16 @@ func TestParseAudioSanitizesMultipleTransactions(t *testing.T) {
 					AccountID:   strPtr("acc-bank"),
 					ToAccountID: strPtr("acc-savings"),
 					CategoryID:  strPtr("cat-sav"),
-					Note:        "Aporte emergencia",
+					Note:        "Traspaso entre cuentas",
+				},
+				{
+					Type:        "transfer",
+					Amount:      strPtr("500"),
+					ToAmount:    strPtr("500"),
+					AccountID:   strPtr("acc-inv"),
+					ToAccountID: strPtr("acc-bank"),
+					CategoryID:  strPtr("cat-inv"),
+					Note:        "Retiro parcial DPF",
 				},
 			},
 		},
@@ -112,11 +121,13 @@ func TestParseAudioSanitizesMultipleTransactions(t *testing.T) {
 			{ID: "acc-cash", Name: "Efectivo", Type: "cash", CurrencyUnit: "BOB"},
 			{ID: "acc-bank", Name: "Banco", Type: "bank", CurrencyUnit: "BOB"},
 			{ID: "acc-savings", Name: "Ahorro USD", Type: "savings", CurrencyUnit: "USD"},
+			{ID: "acc-inv", Name: "DPF", Type: "investment", CurrencyUnit: "BOB"},
 		},
 		Categories: []CategoryContext{
 			{ID: "cat-food", Name: "Comida", Type: "expense"},
 			{ID: "cat-income", Name: "Salario", Type: "income"},
 			{ID: "cat-sav", Name: "Emergencia", Type: "savings"},
+			{ID: "cat-inv", Name: "Renta Fija", Type: "investment"},
 		},
 	}, userID)
 
@@ -137,8 +148,8 @@ func TestParseAudioSanitizesMultipleTransactions(t *testing.T) {
 	if resp.RemainingToday != 49 {
 		t.Fatalf("remaining_today = %d, want 49", resp.RemainingToday)
 	}
-	if len(resp.Transactions) != 2 {
-		t.Fatalf("len(transactions) = %d, want 2", len(resp.Transactions))
+	if len(resp.Transactions) != 3 {
+		t.Fatalf("len(transactions) = %d, want 3", len(resp.Transactions))
 	}
 
 	first := resp.Transactions[0]
@@ -160,11 +171,16 @@ func TestParseAudioSanitizesMultipleTransactions(t *testing.T) {
 	}
 
 	second := resp.Transactions[1]
-	if second.CategoryID == nil || *second.CategoryID != "cat-sav" {
-		t.Fatalf("second.category_id = %v, want cat-sav", second.CategoryID)
+	if second.CategoryID != nil {
+		t.Fatalf("second.category_id = %v, want nil for internal liquid transfer", *second.CategoryID)
 	}
 	if !strings.Contains(strings.Join(second.Warnings, ","), WarningMissingToAmount) {
 		t.Fatalf("second.warnings = %v, expected %s", second.Warnings, WarningMissingToAmount)
+	}
+
+	third := resp.Transactions[2]
+	if third.CategoryID == nil || *third.CategoryID != "cat-inv" {
+		t.Fatalf("third.category_id = %v, want cat-inv for investment withdrawal", third.CategoryID)
 	}
 }
 

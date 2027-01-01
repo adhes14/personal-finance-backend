@@ -277,7 +277,12 @@ func sanitizeParsedTransaction(metadata ParseAudioMetadata, parsed *ParsedTransa
 	var categoryID *string
 	if txType == "transfer" {
 		if toAccountID != nil {
-			goalType := goalCategoryTypeForAccount(accountMap[*toAccountID].Type)
+			fromType := ""
+			if accountID != nil {
+				fromType = accountMap[*accountID].Type
+			}
+			toType := accountMap[*toAccountID].Type
+			goalType := transferCategoryTypeForAccounts(fromType, toType)
 			if goalType != "" {
 				categoryID = sanitizeKnownID(parsed.CategoryID, func(id string) bool {
 					cat, ok := categoryMap[id]
@@ -383,15 +388,26 @@ func sanitizePositiveDecimal(raw *string) *string {
 	return &formatted
 }
 
-func goalCategoryTypeForAccount(accountType string) string {
+func isLiquidAccountType(accountType string) bool {
 	switch strings.ToLower(strings.TrimSpace(accountType)) {
-	case "savings":
-		return "savings"
-	case "investment":
-		return "investment"
-	case "debt":
-		return "debt"
+	case "cash", "bank", "savings":
+		return true
 	default:
-		return ""
+		return false
 	}
+}
+
+func transferCategoryTypeForAccounts(fromType, toType string) string {
+	from := strings.ToLower(strings.TrimSpace(fromType))
+	to := strings.ToLower(strings.TrimSpace(toType))
+	if to == "investment" && from != "investment" {
+		return "investment"
+	}
+	if from == "investment" && isLiquidAccountType(to) {
+		return "investment"
+	}
+	if to == "debt" && from != "debt" {
+		return "debt"
+	}
+	return ""
 }

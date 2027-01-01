@@ -255,21 +255,23 @@ func pushAnnualPlans(ctx context.Context, tx pgx.Tx, userID uuid.UUID, serverTim
 	for _, it := range items {
 		tag, err := tx.Exec(ctx, `
 			INSERT INTO annual_plans (
-				id, user_id, category_id, year, month, planned_amount, is_override,
+				id, user_id, category_id, year, month, planned_amount, is_override, flow_direction,
 				created_at, updated_at, deleted_at, server_updated_at
-			) VALUES ($1, $2, $3, $4, $5, $6::numeric(24,8), $7, $8, $9, $10, $11)
+			) VALUES ($1, $2, $3, $4, $5, $6::numeric(24,8), $7, $8, $9, $10, $11, $12)
 			ON CONFLICT (id) DO UPDATE SET
 				category_id = EXCLUDED.category_id,
 				year = EXCLUDED.year,
 				month = EXCLUDED.month,
 				planned_amount = EXCLUDED.planned_amount,
 				is_override = EXCLUDED.is_override,
+				flow_direction = EXCLUDED.flow_direction,
 				updated_at = EXCLUDED.updated_at,
 				deleted_at = EXCLUDED.deleted_at,
 				server_updated_at = EXCLUDED.server_updated_at
 			WHERE annual_plans.user_id = EXCLUDED.user_id
 			  AND EXCLUDED.updated_at >= annual_plans.updated_at
 		`, it.ID, userID, it.CategoryID, it.Year, it.Month, defaultNumeric(it.PlannedAmount, "0"), it.IsOverride,
+			defaultPlanFlowDirection(it.FlowDirection),
 			defaultTime(it.CreatedAt, serverTime), defaultTime(it.UpdatedAt, serverTime), it.DeletedAt, serverTime)
 		if err != nil {
 			return 0, 0, fmt.Errorf("upsert annual_plan %s: %w", it.ID, err)
@@ -554,7 +556,7 @@ func pullCategories(ctx context.Context, tx pgx.Tx, userID uuid.UUID, since *tim
 
 func pullAnnualPlans(ctx context.Context, tx pgx.Tx, userID uuid.UUID, since *time.Time) ([]AnnualPlan, error) {
 	rows, err := querySince(ctx, tx, `
-		SELECT id, user_id, category_id, year, month, planned_amount::text, is_override,
+		SELECT id, user_id, category_id, year, month, planned_amount::text, is_override, flow_direction,
 		       created_at, updated_at, deleted_at, server_updated_at
 		FROM annual_plans`, userID, since)
 	if err != nil {
@@ -565,7 +567,7 @@ func pullAnnualPlans(ctx context.Context, tx pgx.Tx, userID uuid.UUID, since *ti
 	out := []AnnualPlan{}
 	for rows.Next() {
 		var it AnnualPlan
-		if err := rows.Scan(&it.ID, &it.UserID, &it.CategoryID, &it.Year, &it.Month, &it.PlannedAmount, &it.IsOverride,
+		if err := rows.Scan(&it.ID, &it.UserID, &it.CategoryID, &it.Year, &it.Month, &it.PlannedAmount, &it.IsOverride, &it.FlowDirection,
 			&it.CreatedAt, &it.UpdatedAt, &it.DeletedAt, &it.ServerUpdatedAt); err != nil {
 			return nil, fmt.Errorf("scan annual_plan: %w", err)
 		}
@@ -693,19 +695,36 @@ func pushMonthlyClosings(ctx context.Context, tx pgx.Tx, userID uuid.UUID, serve
 		tag, err := tx.Exec(ctx, `
 			INSERT INTO monthly_closings (
 				id, user_id, year, month, base_currency,
+				schema_version, opening_savings, income_actual, expense_actual,
+				debt_inflow_actual, debt_outflow_actual, investment_inflow_actual, investment_outflow_actual,
+				adjustments_actual, closing_savings, reconciled_at_close,
 				total_saved_from_budget, total_rolled_over, total_drawn_from_savings, net_result,
 				items_json, savings_transaction_id, note, closed_at,
 				created_at, updated_at, deleted_at, server_updated_at
 			) VALUES (
 				$1, $2, $3, $4, $5,
-				$6::numeric(24,8), $7::numeric(24,8), $8::numeric(24,8), $9::numeric(24,8),
-				$10::jsonb, $11, $12, $13,
-				$14, $15, $16, $17
+				$6, $7::numeric(24,8), $8::numeric(24,8), $9::numeric(24,8),
+				$10::numeric(24,8), $11::numeric(24,8), $12::numeric(24,8), $13::numeric(24,8),
+				$14::numeric(24,8), $15::numeric(24,8), $16,
+				$17::numeric(24,8), $18::numeric(24,8), $19::numeric(24,8), $20::numeric(24,8),
+				$21::jsonb, $22, $23, $24,
+				$25, $26, $27, $28
 			)
 			ON CONFLICT (id) DO UPDATE SET
 				year = EXCLUDED.year,
 				month = EXCLUDED.month,
 				base_currency = EXCLUDED.base_currency,
+				schema_version = EXCLUDED.schema_version,
+				opening_savings = EXCLUDED.opening_savings,
+				income_actual = EXCLUDED.income_actual,
+				expense_actual = EXCLUDED.expense_actual,
+				debt_inflow_actual = EXCLUDED.debt_inflow_actual,
+				debt_outflow_actual = EXCLUDED.debt_outflow_actual,
+				investment_inflow_actual = EXCLUDED.investment_inflow_actual,
+				investment_outflow_actual = EXCLUDED.investment_outflow_actual,
+				adjustments_actual = EXCLUDED.adjustments_actual,
+				closing_savings = EXCLUDED.closing_savings,
+				reconciled_at_close = EXCLUDED.reconciled_at_close,
 				total_saved_from_budget = EXCLUDED.total_saved_from_budget,
 				total_rolled_over = EXCLUDED.total_rolled_over,
 				total_drawn_from_savings = EXCLUDED.total_drawn_from_savings,
@@ -720,6 +739,17 @@ func pushMonthlyClosings(ctx context.Context, tx pgx.Tx, userID uuid.UUID, serve
 			WHERE monthly_closings.user_id = EXCLUDED.user_id
 			  AND EXCLUDED.updated_at >= monthly_closings.updated_at
 		`, it.ID, userID, it.Year, it.Month, defaultNumeric(it.BaseCurrency, "USD"),
+			defaultSchemaVersion(it.SchemaVersion),
+			defaultNumeric(it.OpeningSavings, "0"),
+			defaultNumeric(it.IncomeActual, "0"),
+			defaultNumeric(it.ExpenseActual, "0"),
+			defaultNumeric(it.DebtInflowActual, "0"),
+			defaultNumeric(it.DebtOutflowActual, "0"),
+			defaultNumeric(it.InvestmentInflowActual, "0"),
+			defaultNumeric(it.InvestmentOutflowActual, "0"),
+			defaultNumeric(it.AdjustmentsActual, "0"),
+			defaultNumeric(it.ClosingSavings, "0"),
+			it.ReconciledAtClose,
 			defaultNumeric(it.TotalSavedFromBudget, "0"),
 			defaultNumeric(it.TotalRolledOver, "0"),
 			defaultNumeric(it.TotalDrawnFromSavings, "0"),
@@ -741,6 +771,9 @@ func pushMonthlyClosings(ctx context.Context, tx pgx.Tx, userID uuid.UUID, serve
 func pullMonthlyClosings(ctx context.Context, tx pgx.Tx, userID uuid.UUID, since *time.Time) ([]MonthlyClosing, error) {
 	rows, err := querySince(ctx, tx, `
 		SELECT id, user_id, year, month, base_currency,
+		       schema_version, opening_savings::text, income_actual::text, expense_actual::text,
+		       debt_inflow_actual::text, debt_outflow_actual::text, investment_inflow_actual::text, investment_outflow_actual::text,
+		       adjustments_actual::text, closing_savings::text, reconciled_at_close,
 		       total_saved_from_budget::text, total_rolled_over::text, total_drawn_from_savings::text, net_result::text,
 		       items_json, savings_transaction_id, note, closed_at,
 		       created_at, updated_at, deleted_at, server_updated_at
@@ -755,6 +788,9 @@ func pullMonthlyClosings(ctx context.Context, tx pgx.Tx, userID uuid.UUID, since
 		var it MonthlyClosing
 		if err := rows.Scan(
 			&it.ID, &it.UserID, &it.Year, &it.Month, &it.BaseCurrency,
+			&it.SchemaVersion, &it.OpeningSavings, &it.IncomeActual, &it.ExpenseActual,
+			&it.DebtInflowActual, &it.DebtOutflowActual, &it.InvestmentInflowActual, &it.InvestmentOutflowActual,
+			&it.AdjustmentsActual, &it.ClosingSavings, &it.ReconciledAtClose,
 			&it.TotalSavedFromBudget, &it.TotalRolledOver, &it.TotalDrawnFromSavings, &it.NetResult,
 			&it.ItemsJSON, &it.SavingsTransactionID, &it.Note, &it.ClosedAt,
 			&it.CreatedAt, &it.UpdatedAt, &it.DeletedAt, &it.ServerUpdatedAt,
@@ -776,6 +812,22 @@ func querySince(ctx context.Context, tx pgx.Tx, baseQuery string, userID uuid.UU
 func defaultNumeric(v, fallback string) string {
 	if v == "" {
 		return fallback
+	}
+	return v
+}
+
+func defaultPlanFlowDirection(v string) string {
+	switch v {
+	case "inflow", "outflow", "default":
+		return v
+	default:
+		return "default"
+	}
+}
+
+func defaultSchemaVersion(v int16) int16 {
+	if v <= 0 {
+		return 2
 	}
 	return v
 }

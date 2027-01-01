@@ -78,6 +78,7 @@ func setupTestEnv(t testing.TB) *testEnv {
 	// Clean tables for isolated test run.
 	_, err = pool.Exec(ctx, `
 		TRUNCATE TABLE
+			monthly_closings,
 			reconciliation_checkpoints,
 			recurring_templates,
 			transactions,
@@ -1141,5 +1142,134 @@ func TestDebtManagementSync(t *testing.T) {
 		}
 	}
 }
+
+func TestCashflowClosingAndPlanDirectionSync(t *testing.T) {
+	env := setupTestEnv(t)
+	defer env.cleanup()
+
+	ctx := context.Background()
+	pwHash, err := auth.HashPassword("StrongPass1!")
+	if err != nil {
+		t.Fatalf("hash password: %v", err)
+	}
+	if _, err := env.authRepo.CreateUser(ctx, "closeuser@example.com", pwHash, "BOB"); err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+
+	rr := doJSONRequest(t, env.handler, http.MethodPost, "/api/v1/auth/login", map[string]string{
+		"email":    "closeuser@example.com",
+		"password": "StrongPass1!",
+	}, "", nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("login failed: %d %s", rr.Code, rr.Body.String())
+	}
+	var regResp struct {
+		AccessToken string    `json:"access_token"`
+		User        auth.User `json:"user"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &regResp); err != nil {
+		t.Fatalf("unmarshal login: %v", err)
+	}
+
+	now := time.Now().UTC().Truncate(time.Second)
+	invCatID := uuid.New()
+	planOutID := uuid.New()
+	planInID := uuid.New()
+	closingID := uuid.New()
+	orphanTxID := uuid.New() // Verify no cross-table FK error on monthly_closings
+
+	pushReq := syncengine.SyncRequest{
+		Push: syncengine.SyncPayload{
+			AnnualPlans: []syncengine.AnnualPlan{
+				{
+					ID:            planOutID,
+					UserID:        regResp.User.ID,
+					CategoryID:    invCatID,
+					Year:          2026,
+					Month:         3,
+					PlannedAmount: "1500.00000000",
+					IsOverride:    false,
+					FlowDirection: "default",
+					CreatedAt:     now,
+					UpdatedAt:     now,
+				},
+				{
+					ID:            planInID,
+					UserID:        regResp.User.ID,
+					CategoryID:    invCatID,
+					Year:          2026,
+					Month:         8,
+					PlannedAmount: "5000.00000000",
+					IsOverride:    true,
+					FlowDirection: "inflow",
+					CreatedAt:     now,
+					UpdatedAt:     now,
+				},
+			},
+			MonthlyClosings: []syncengine.MonthlyClosing{
+				{
+					ID:                      closingID,
+					UserID:                  regResp.User.ID,
+					Year:                    2026,
+					Month:                   3,
+					BaseCurrency:            "BOB",
+					SchemaVersion:           3,
+					OpeningSavings:          "10000.00000000",
+					IncomeActual:            "8000.00000000",
+					ExpenseActual:           "4500.00000000",
+					DebtInflowActual:        "2000.00000000",
+					DebtOutflowActual:       "1000.00000000",
+					InvestmentInflowActual:  "500.00000000",
+					InvestmentOutflowActual: "1500.00000000",
+					AdjustmentsActual:       "0.00000000",
+					ClosingSavings:          "13500.00000000",
+					ReconciledAtClose:       true,
+					TotalSavedFromBudget:    "0.00000000",
+					TotalRolledOver:         "350.00000000",
+					TotalDrawnFromSavings:   "0.00000000",
+					NetResult:               "3500.00000000",
+					ItemsJSON:               json.RawMessage(`[{"category_id":"` + invCatID.String() + `","category_type":"investment","action":"rollover","to_rollover_amount":"350.00"}]`),
+					SavingsTransactionID:    &orphanTxID,
+					Note:                    "March V3 close",
+					ClosedAt:                now,
+					CreatedAt:               now,
+					UpdatedAt:               now,
+				},
+			},
+		},
+	}
+
+	rr = doJSONRequest(t, env.handler, http.MethodPost, "/api/v1/sync", pushReq, regResp.AccessToken, nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("v3 closing push sync failed: %d %s", rr.Code, rr.Body.String())
+	}
+	var syncResp syncengine.SyncResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &syncResp); err != nil {
+		t.Fatalf("unmarshal v3 sync response: %v", err)
+	}
+
+	if len(syncResp.Pull.AnnualPlans) != 2 {
+		t.Fatalf("expected 2 annual plans in pull, got %d", len(syncResp.Pull.AnnualPlans))
+	}
+	dirs := map[uuid.UUID]string{}
+	for _, p := range syncResp.Pull.AnnualPlans {
+		dirs[p.ID] = p.FlowDirection
+	}
+	if dirs[planOutID] != "default" || dirs[planInID] != "inflow" {
+		t.Fatalf("unexpected annual plan flow directions: %+v", dirs)
+	}
+
+	if len(syncResp.Pull.MonthlyClosings) != 1 {
+		t.Fatalf("expected 1 monthly closing in pull, got %d", len(syncResp.Pull.MonthlyClosings))
+	}
+	mc := syncResp.Pull.MonthlyClosings[0]
+	if mc.SchemaVersion != 3 || !mc.ReconciledAtClose {
+		t.Fatalf("expected schema_version=3 and reconciled_at_close=true, got %+v", mc)
+	}
+	if mc.OpeningSavings != "10000.00000000" || mc.ClosingSavings != "13500.00000000" || mc.DebtInflowActual != "2000.00000000" || mc.InvestmentInflowActual != "500.00000000" {
+		t.Fatalf("unexpected monthly closing cashflow fields: %+v", mc)
+	}
+}
+
 
 
